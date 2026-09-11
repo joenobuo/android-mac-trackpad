@@ -131,4 +131,46 @@ class GestureInterpreterTest {
         val a = g.onMove(0, 40f, 0f, 30)
         assertEquals(emptyList<TrackpadAction>(), a)
     }
+
+    private fun giDrag() = GestureInterpreter(tapSlopPx = 10f) // doubleTapWindowMs default 300
+
+    @Test
+    fun doubleTapThenDragHoldsLeftButton() {
+        val g = giDrag()
+        // first tap
+        g.onDown(0, 50f, 50f, 0)
+        assertEquals(listOf(TrackpadAction.Click("l", 1)), g.onUp(0, 50f, 50f, 80))
+        // re-press within window, then move → button down + moves
+        g.onDown(0, 50f, 50f, 150)
+        val m1 = g.onMove(0, 60f, 50f, 170)
+        assertEquals(
+            listOf(TrackpadAction.ButtonDown("l"), TrackpadAction.Move(10f, 0f)),
+            m1
+        )
+        val m2 = g.onMove(0, 70f, 50f, 190)
+        assertEquals(listOf(TrackpadAction.Move(10f, 0f)), m2)
+        assertEquals(listOf(TrackpadAction.ButtonUp("l")), g.onUp(0, 70f, 50f, 300))
+    }
+
+    @Test
+    fun tapThenTapWithoutMoveDoesNotStartDrag() {
+        val g = giDrag()
+        g.onDown(0, 50f, 50f, 0)
+        g.onUp(0, 50f, 50f, 80)
+        g.onDown(0, 50f, 50f, 150)
+        // quick still lift again → a normal left click, no ButtonDown/Up
+        val a = g.onUp(0, 50f, 50f, 210)
+        assertEquals(listOf(TrackpadAction.Click("l", 1)), a)
+    }
+
+    @Test
+    fun dragCandidateExpiresAfterWindow() {
+        val g = giDrag()
+        g.onDown(0, 50f, 50f, 0)
+        g.onUp(0, 50f, 50f, 80)
+        // re-press well after the 300ms window → plain one-finger move, no ButtonDown
+        g.onDown(0, 50f, 50f, 500)
+        val a = g.onMove(0, 60f, 50f, 520)
+        assertEquals(listOf(TrackpadAction.Move(10f, 0f)), a)
+    }
 }

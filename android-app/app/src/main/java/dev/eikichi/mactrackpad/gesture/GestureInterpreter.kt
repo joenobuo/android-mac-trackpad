@@ -26,6 +26,7 @@ sealed interface TrackpadAction {
 class GestureInterpreter(
     val tapTimeoutMs: Long = 200,
     val tapSlopPx: Float,
+    val doubleTapWindowMs: Long = 300,
 ) {
     private data class P(var x: Float, var y: Float, val downTime: Long, val downX: Float, val downY: Float, var maxExcursion: Float)
 
@@ -42,6 +43,11 @@ class GestureInterpreter(
     private var twoFingerTapQualifies = true
     private var twoFingerFirstLiftJustHappened = false
 
+    // Double-tap-and-drag (hold left button) bookkeeping.
+    private var lastTapUpTime = Long.MIN_VALUE
+    private var dragCandidate = false
+    private var dragging = false
+
     private enum class Mode { IDLE, ONE, TWO, ENDED }
 
     fun onDown(pointerId: Int, x: Float, y: Float, timeMs: Long): List<TrackpadAction> {
@@ -51,10 +57,16 @@ class GestureInterpreter(
         }
         pointers[pointerId] = P(x, y, timeMs, x, y, 0f)
         return when (pointers.size) {
-            1 -> { mode = Mode.ONE; emptyList() }
+            1 -> {
+                mode = Mode.ONE
+                dragCandidate = lastTapUpTime != Long.MIN_VALUE && timeMs - lastTapUpTime <= doubleTapWindowMs
+                lastTapUpTime = Long.MIN_VALUE
+                emptyList()
+            }
             2 -> {
                 mode = Mode.TWO
                 escalated = true
+                dragCandidate = false
                 twoFingerTapPending = true
                 twoFingerTapQualifies = true
                 recomputeCentroid()
@@ -81,8 +93,13 @@ class GestureInterpreter(
         p.maxExcursion = max(p.maxExcursion, hypot(x - p.downX, y - p.downY))
         return when (mode) {
             Mode.ONE -> {
-                if (escalated) emptyList()
-                else if (dxOne == 0f && dyOne == 0f) emptyList()
+                if (dxOne == 0f && dyOne == 0f) emptyList()
+                else if (dragging) listOf(TrackpadAction.Move(dxOne, dyOne))
+                else if (dragCandidate) {
+                    dragging = true
+                    dragCandidate = false
+                    listOf(TrackpadAction.ButtonDown("l"), TrackpadAction.Move(dxOne, dyOne))
+                } else if (escalated) emptyList()
                 else listOf(TrackpadAction.Move(dxOne, dyOne))
             }
             Mode.TWO -> {
@@ -105,10 +122,14 @@ class GestureInterpreter(
         val liftedCount = pointers.size
 
         val out = mutableListOf<TrackpadAction>()
-        if (wasMode == Mode.ONE && liftedCount == 1 && !escalated) {
+        if (wasMode == Mode.ONE && liftedCount == 1 && dragging) {
+            out += TrackpadAction.ButtonUp("l")
+            dragging = false
+        } else if (wasMode == Mode.ONE && liftedCount == 1 && !escalated) {
             val q = pointers.values.first()
             if (timeMs - q.downTime < tapTimeoutMs && q.maxExcursion <= tapSlopPx) {
                 out += TrackpadAction.Click("l", 1)
+                lastTapUpTime = timeMs
             }
         } else if (twoFingerTapPending && (wasMode == Mode.TWO || twoFingerFirstLiftJustHappened)) {
             // Accumulate quick+still eligibility across both lifts; only decide once the
@@ -131,8 +152,9 @@ class GestureInterpreter(
     }
 
     fun onCancel(): List<TrackpadAction> {
+        val out = if (dragging) listOf(TrackpadAction.ButtonUp("l")) else emptyList()
         reset()
-        return emptyList()
+        return out
     }
 
     private fun reset() {
@@ -142,6 +164,8 @@ class GestureInterpreter(
         twoFingerTapPending = false
         twoFingerTapQualifies = true
         twoFingerFirstLiftJustHappened = false
+        dragCandidate = false
+        dragging = false
         lastCentroidX = 0f; lastCentroidY = 0f
     }
 
