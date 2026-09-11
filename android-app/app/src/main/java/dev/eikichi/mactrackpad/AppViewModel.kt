@@ -1,0 +1,34 @@
+package dev.eikichi.mactrackpad
+
+import android.app.Application
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.eikichi.mactrackpad.net.ConnectionManager
+import dev.eikichi.mactrackpad.net.Discovery
+import dev.eikichi.mactrackpad.net.Pairing
+import dev.eikichi.mactrackpad.net.PairingRepository
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    val repo = PairingRepository(app)
+    val discovery = Discovery(app)
+    val connection = ConnectionManager(viewModelScope, repo, "${Build.MANUFACTURER} ${Build.MODEL}")
+    val pairing = repo.pairing.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Reconnect to the saved Mac if we have one. */
+    fun autoConnect() {
+        viewModelScope.launch {
+            val p: Pairing = pairing.value ?: return@launch
+            connection.connect(p.host, p.port, p.token)
+        }
+    }
+
+    fun unpair() {
+        viewModelScope.launch { connection.disconnect(); repo.clear() }
+    }
+
+    override fun onCleared() { discovery.stop() }
+}
