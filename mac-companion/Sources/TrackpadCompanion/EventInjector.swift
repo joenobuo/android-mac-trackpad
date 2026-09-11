@@ -69,8 +69,16 @@ final class EventInjector {
             case (.right, .down): rightDown = true; post(.rightMouseDown, at: p, button: .right)
             case (.right, .up): rightDown = false; post(.rightMouseUp, at: p, button: .right)
             }
+        case let .scr(dx, dy):
+            // Natural scrolling: finger-down (dy>0) should move content the Magic Trackpad way.
+            // wheel1 = vertical, wheel2 = horizontal, pixel units. Sign verified on device (Task 4 manual);
+            // flip here if direction feels inverted.
+            if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0) {
+                ev.post(tap: .cghidEventTap)
+            }
         default:
-            break // scr/zoom/txt/key/wakeDisplay arrive in later phases
+            break // zoom/txt/key/wakeDisplay arrive in later phases
         }
     }
 
