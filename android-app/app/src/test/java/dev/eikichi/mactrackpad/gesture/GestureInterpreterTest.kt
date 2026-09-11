@@ -1,6 +1,7 @@
 package dev.eikichi.mactrackpad.gesture
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GestureInterpreterTest {
@@ -172,5 +173,32 @@ class GestureInterpreterTest {
         g.onDown(0, 50f, 50f, 500)
         val a = g.onMove(0, 60f, 50f, 520)
         assertEquals(listOf(TrackpadAction.Move(10f, 0f)), a)
+    }
+
+    @Test
+    fun twoFingerFlingEmitsFlingOnRelease() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 0)
+        g.onMove(0, 100f, 150f, 16)
+        g.onMove(1, 200f, 150f, 16)     // centroid moved +50 in y over 16ms → ~3125 px/s
+        g.onUp(0, 100f, 150f, 24)
+        val a = g.onUp(1, 200f, 150f, 24)
+        val fling = a.filterIsInstance<TrackpadAction.Fling>()
+        assertTrue(fling.isNotEmpty())
+        assertTrue(fling.first().vy > 0f)
+    }
+
+    @Test
+    fun slowTwoFingerReleaseHasNoFling() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 0)
+        // move very slowly then rest before lifting
+        g.onMove(0, 100f, 101f, 200)
+        g.onMove(1, 200f, 101f, 200)
+        g.onUp(0, 100f, 101f, 600)
+        val a = g.onUp(1, 200f, 101f, 600)
+        assertEquals(emptyList<TrackpadAction>(), a.filterIsInstance<TrackpadAction.Fling>())
     }
 }

@@ -48,7 +48,16 @@ class GestureInterpreter(
     private var dragCandidate = false
     private var dragging = false
 
+    // Fling velocity bookkeeping: updated on each two-finger Scroll, consumed on release.
+    private var lastScrollVx = 0f
+    private var lastScrollVy = 0f
+    private var lastScrollTime = 0L
+
     private enum class Mode { IDLE, ONE, TWO, ENDED }
+
+    companion object {
+        const val MIN_FLING_PX_PER_S = 50f
+    }
 
     fun onDown(pointerId: Int, x: Float, y: Float, timeMs: Long): List<TrackpadAction> {
         if (twoFingerFirstLiftJustHappened) {
@@ -70,6 +79,8 @@ class GestureInterpreter(
                 twoFingerTapPending = true
                 twoFingerTapQualifies = true
                 recomputeCentroid()
+                lastScrollTime = timeMs
+                lastScrollVx = 0f; lastScrollVy = 0f
                 emptyList()
             }
             else -> { // 3+ fingers: stop interpreting until reset
@@ -107,6 +118,14 @@ class GestureInterpreter(
                 val sdx = cx - lastCentroidX
                 val sdy = cy - lastCentroidY
                 lastCentroidX = cx; lastCentroidY = cy
+                val dt = timeMs - lastScrollTime
+                if (dt > 0L) {
+                    lastScrollVx = sdx / dt * 1000f
+                    lastScrollVy = sdy / dt * 1000f
+                    lastScrollTime = timeMs
+                }
+                // else: another pointer reported the same timestamp; keep the previously
+                // computed velocity rather than dividing by a near-zero dt.
                 if (sdx == 0f && sdy == 0f) emptyList()
                 else listOf(TrackpadAction.Scroll(sdx, sdy))
             }
@@ -142,6 +161,13 @@ class GestureInterpreter(
             }
         }
 
+        if ((wasMode == Mode.TWO || twoFingerFirstLiftJustHappened) && liftedCount == 1) {
+            val emittedRightClick = out.any { it is TrackpadAction.Click && it.button == "r" }
+            if (!emittedRightClick && hypot(lastScrollVx, lastScrollVy) >= MIN_FLING_PX_PER_S) {
+                out += TrackpadAction.Fling(lastScrollVx, lastScrollVy)
+            }
+        }
+
         pointers.remove(pointerId)
         when (pointers.size) {
             0 -> reset()
@@ -167,6 +193,7 @@ class GestureInterpreter(
         dragCandidate = false
         dragging = false
         lastCentroidX = 0f; lastCentroidY = 0f
+        lastScrollVx = 0f; lastScrollVy = 0f; lastScrollTime = 0L
     }
 
     private fun centroid(): Pair<Float, Float> {
