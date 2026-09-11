@@ -18,6 +18,8 @@ actor Session {
     private var publishedPin = false
     private var publishedName = false
     private var authenticated = false
+    /// Device this session authenticated as; used to revoke the live session on unpair.
+    private(set) var authDeviceId: String?
 
     /// Sends still in flight; the connection is only cancelled once they drain, so a final
     /// `err` frame is not aborted by `connection.cancel()`.
@@ -59,8 +61,11 @@ actor Session {
     }
 
     private func tickPing() {
+        // Spec: two consecutive unanswered pings close the connection. `missedPongs` is
+        // incremented when a ping is about to be sent and reset by any `pong`, so reaching 2
+        // here means the previous two pings both went unanswered.
         missedPongs += 1
-        if missedPongs > 2 { close(); return }
+        if missedPongs >= 2 { close(); return }
         send(.ping)
     }
 
@@ -126,6 +131,7 @@ actor Session {
                 publishedPin = false
                 publishedName = true
                 authenticated = true
+                authDeviceId = deviceId
                 await MainActor.run { state.pin = nil; state.connectedDeviceName = name; state.status = "接続中" }
                 await state.refreshDevices()
                 await handle(.pinAccepted(token: token))
@@ -140,10 +146,18 @@ actor Session {
                 let name = await store.devices().first { $0.deviceId == deviceId }?.name ?? deviceId
                 publishedName = true
                 authenticated = true
+                authDeviceId = deviceId
                 await MainActor.run { state.connectedDeviceName = name; state.status = "接続中" }
             }
             await handle(ok ? .authSucceeded : .authFailed)
         }
+    }
+
+    /// Tell the peer its pairing is gone, then drop the connection.
+    func revoke() {
+        guard !closed else { return }
+        send(.err(code: "badToken", msg: "device unpaired"))
+        close()
     }
 
     func close() {

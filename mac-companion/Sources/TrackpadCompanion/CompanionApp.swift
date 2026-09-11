@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         let s = Server(state: state)
         s.start()
         server = s
+        state.onUnpair = { [weak s] deviceId in await s?.closeSessions(deviceId: deviceId) }
         Task { await state.refreshDevices() }
         _ = AccessibilityGate.ensureTrusted()
     }

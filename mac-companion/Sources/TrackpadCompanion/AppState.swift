@@ -15,10 +15,14 @@ final class AppState: ObservableObject {
     let hostName = Host.current().localizedName ?? "Mac"
     let macAddr = MacAddress.primaryEthernet() ?? "00:00:00:00:00:00"
 
+    /// Set by `AppDelegate` so unpairing also revokes the device's live session.
+    var onUnpair: ((String) async -> Void)?
+
     func refreshDevices() async { devices = await pairingStore.devices() }
 
     func unpair(_ deviceId: String) async {
         await pairingStore.remove(deviceId: deviceId)
+        await onUnpair?(deviceId)
         await refreshDevices()
     }
 }

@@ -62,6 +62,14 @@ final class Server: @unchecked Sendable {
         }
     }
 
+    /// Revoke every live session authenticated as `deviceId` (called after an unpair).
+    func closeSessions(deviceId: String) async {
+        let snapshot = lock.withLock { Array(sessions.values) }
+        for session in snapshot {
+            if await session.authDeviceId == deviceId { await session.revoke() }
+        }
+    }
+
     /// Called by a `Session` when it closes, so finished sessions do not accumulate.
     func remove(id: String) { lock.withLock { _ = sessions.removeValue(forKey: id) } }
 

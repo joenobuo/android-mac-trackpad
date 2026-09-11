@@ -7,6 +7,10 @@ final class EventInjector {
     private var math: PointerMath
     private var leftDown = false
     private var rightDown = false
+    /// Locally tracked cursor position. The HID cursor lags posted events at 125 Hz, so re-reading
+    /// it per `mv` drops motion; we advance our own copy instead and re-seed it whenever a gesture
+    /// boundary makes a physical mouse move plausible.
+    private var position: CGPoint?
 
     init(accelerationEnabled: Bool) { math = PointerMath(accelerationEnabled: accelerationEnabled) }
 
@@ -27,9 +31,14 @@ final class EventInjector {
         return CGPoint(x: min(max(p.x, r.minX), r.maxX - 1), y: min(max(p.y, r.minY), r.maxY - 1))
     }
 
-    private func post(_ type: CGEventType, at p: CGPoint, button: CGMouseButton, clickCount: Int = 1) {
+    private func post(_ type: CGEventType, at p: CGPoint, button: CGMouseButton,
+                      clickCount: Int = 1, delta: (x: Int, y: Int)? = nil) {
         guard let ev = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: button) else { return }
         ev.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
+        if let delta {
+            ev.setIntegerValueField(.mouseEventDeltaX, value: Int64(delta.x))
+            ev.setIntegerValueField(.mouseEventDeltaY, value: Int64(delta.y))
+        }
         ev.post(tap: .cghidEventTap)
     }
 
@@ -37,17 +46,22 @@ final class EventInjector {
         switch msg {
         case let .mv(dx, dy):
             let d = math.step(dx: dx, dy: dy)
-            let p = clamp(CGPoint(x: cursor.x + Double(d.dx), y: cursor.y + Double(d.dy)))
-            if leftDown { post(.leftMouseDragged, at: p, button: .left) }
-            else if rightDown { post(.rightMouseDragged, at: p, button: .right) }
-            else { post(.mouseMoved, at: p, button: .left) }
+            let base = position ?? cursor
+            let p = clamp(CGPoint(x: base.x + Double(d.dx), y: base.y + Double(d.dy)))
+            position = p
+            let delta = (x: Int(d.dx), y: Int(d.dy))
+            if leftDown { post(.leftMouseDragged, at: p, button: .left, delta: delta) }
+            else if rightDown { post(.rightMouseDragged, at: p, button: .right, delta: delta) }
+            else { post(.mouseMoved, at: p, button: .left, delta: delta) }
         case let .click(button, count):
+            position = nil
             let p = cursor
-            for n in 1...max(count, 1) {
+            for n in 1...min(max(count, 1), 3) {
                 post(button == .left ? .leftMouseDown : .rightMouseDown, at: p, button: button == .left ? .left : .right, clickCount: n)
                 post(button == .left ? .leftMouseUp : .rightMouseUp, at: p, button: button == .left ? .left : .right, clickCount: n)
             }
         case let .btn(button, state):
+            position = nil
             let p = cursor
             switch (button, state) {
             case (.left, .down): leftDown = true; post(.leftMouseDown, at: p, button: .left)
@@ -64,6 +78,7 @@ final class EventInjector {
     func releaseAll() {
         if leftDown { handle(.btn(button: .left, state: .up)) }
         if rightDown { handle(.btn(button: .right, state: .up)) }
+        position = nil
     }
 }
 
