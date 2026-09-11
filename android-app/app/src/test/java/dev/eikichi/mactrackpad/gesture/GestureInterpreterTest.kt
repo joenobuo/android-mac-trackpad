@@ -251,4 +251,26 @@ class GestureInterpreterTest {
         assertTrue(fling.first().vy > 0f)
         assertTrue(fling.first().vy >= GestureInterpreter.MIN_FLING_PX_PER_S)
     }
+
+    @Test
+    fun secondFingerDuringDragReleasesLeftButton() {
+        val g = giDrag() // GestureInterpreter(tapSlopPx = 10f)
+        g.onDown(0, 50f, 50f, 0)
+        g.onUp(0, 50f, 50f, 80)          // tap → Click("l")
+        g.onDown(0, 50f, 50f, 150)       // re-press within window
+        g.onMove(0, 70f, 50f, 170)       // → ButtonDown("l"), Move
+        val a = g.onDown(1, 200f, 50f, 190) // second finger escalates
+        assertEquals(listOf(TrackpadAction.ButtonUp("l")), a)
+        // and a later one-finger move must NOT be a drag/Move resume (escalation latch)
+    }
+
+    @Test
+    fun onCancelReleasesHeldDrag() {
+        val g = giDrag()
+        g.onDown(0, 50f, 50f, 0)
+        g.onUp(0, 50f, 50f, 80)
+        g.onDown(0, 50f, 50f, 150)
+        g.onMove(0, 70f, 50f, 170)       // dragging
+        assertEquals(listOf(TrackpadAction.ButtonUp("l")), g.onCancel())
+    }
 }

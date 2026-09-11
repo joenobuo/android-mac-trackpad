@@ -91,6 +91,12 @@ class GestureInterpreter(
                 emptyList()
             }
             2 -> {
+                // If a double-tap-drag is in progress, release the held left button before
+                // escalating to two-finger mode; otherwise the Mac's left button stays down forever.
+                val releaseDrag = if (dragging) {
+                    dragging = false
+                    listOf(TrackpadAction.ButtonUp("l"))
+                } else emptyList()
                 mode = Mode.TWO
                 escalated = true
                 dragCandidate = false
@@ -98,7 +104,7 @@ class GestureInterpreter(
                 twoFingerTapQualifies = true
                 recomputeCentroid()
                 resetVelocitySampling(timeMs)
-                emptyList()
+                releaseDrag
             }
             else -> { // 3+ fingers: stop interpreting until reset
                 mode = Mode.ENDED
