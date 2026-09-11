@@ -201,4 +201,25 @@ class GestureInterpreterTest {
         val a = g.onUp(1, 200f, 101f, 600)
         assertEquals(emptyList<TrackpadAction>(), a.filterIsInstance<TrackpadAction.Fling>())
     }
+
+    @Test
+    fun batchedSameTimestampFastFlickStillEmitsFling() {
+        // Real two-finger onMove events for both pointers usually arrive under one shared
+        // MotionEvent timestamp. Velocity must be sampled from the FULL centroid once per
+        // distinct timestamp, not from whichever pointer's onMove call happens first (which
+        // would see only half the true displacement and could wrongly suppress the Fling).
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 0)
+        g.onMove(0, 100f, 130f, 16) // both pointers move +30y, batched at t=16
+        g.onMove(1, 200f, 130f, 16)
+        g.onMove(0, 100f, 160f, 32) // both pointers move +30y again, batched at t=32
+        g.onMove(1, 200f, 160f, 32)
+        g.onUp(0, 100f, 160f, 40)
+        val a = g.onUp(1, 200f, 160f, 40)
+        val fling = a.filterIsInstance<TrackpadAction.Fling>()
+        assertTrue(fling.isNotEmpty())
+        assertTrue(fling.first().vy > 0f)
+        assertTrue(fling.first().vy >= GestureInterpreter.MIN_FLING_PX_PER_S)
+    }
 }

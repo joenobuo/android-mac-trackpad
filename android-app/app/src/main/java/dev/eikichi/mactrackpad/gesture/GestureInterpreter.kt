@@ -48,10 +48,22 @@ class GestureInterpreter(
     private var dragCandidate = false
     private var dragging = false
 
-    // Fling velocity bookkeeping: updated on each two-finger Scroll, consumed on release.
+    // Fling velocity bookkeeping. Two-finger onMove events for both pointers usually arrive
+    // batched under the SAME timestamp (one MotionEvent with two pointers), so velocity must
+    // be sampled from the FULL centroid once per distinct timestamp, not from whichever
+    // pointer happens to report first (that would see only half the true displacement).
+    // `prev*` is the last finalized full-centroid sample; `pending*` accumulates the current
+    // timestamp's centroid and gets finalized into `prev` once a new timestamp begins (or on
+    // release).
     private var lastScrollVx = 0f
     private var lastScrollVy = 0f
-    private var lastScrollTime = 0L
+    private var prevCentroidX = 0f
+    private var prevCentroidY = 0f
+    private var prevSampleTime = 0L
+    private var pendingCentroidX = 0f
+    private var pendingCentroidY = 0f
+    private var pendingSampleTime = 0L
+    private var havePending = false
 
     private enum class Mode { IDLE, ONE, TWO, ENDED }
 
@@ -79,8 +91,7 @@ class GestureInterpreter(
                 twoFingerTapPending = true
                 twoFingerTapQualifies = true
                 recomputeCentroid()
-                lastScrollTime = timeMs
-                lastScrollVx = 0f; lastScrollVy = 0f
+                resetVelocitySampling(timeMs)
                 emptyList()
             }
             else -> { // 3+ fingers: stop interpreting until reset
@@ -118,14 +129,7 @@ class GestureInterpreter(
                 val sdx = cx - lastCentroidX
                 val sdy = cy - lastCentroidY
                 lastCentroidX = cx; lastCentroidY = cy
-                val dt = timeMs - lastScrollTime
-                if (dt > 0L) {
-                    lastScrollVx = sdx / dt * 1000f
-                    lastScrollVy = sdy / dt * 1000f
-                    lastScrollTime = timeMs
-                }
-                // else: another pointer reported the same timestamp; keep the previously
-                // computed velocity rather than dividing by a near-zero dt.
+                sampleVelocity(cx, cy, timeMs)
                 if (sdx == 0f && sdy == 0f) emptyList()
                 else listOf(TrackpadAction.Scroll(sdx, sdy))
             }
@@ -162,6 +166,7 @@ class GestureInterpreter(
         }
 
         if ((wasMode == Mode.TWO || twoFingerFirstLiftJustHappened) && liftedCount == 1) {
+            finalizePendingVelocitySample()
             val emittedRightClick = out.any { it is TrackpadAction.Click && it.button == "r" }
             if (!emittedRightClick && hypot(lastScrollVx, lastScrollVy) >= MIN_FLING_PX_PER_S) {
                 out += TrackpadAction.Fling(lastScrollVx, lastScrollVy)
@@ -172,7 +177,10 @@ class GestureInterpreter(
         when (pointers.size) {
             0 -> reset()
             1 -> { mode = Mode.ENDED; twoFingerFirstLiftJustHappened = true } // dropped from two to one: do not resume Move
-            else -> recomputeCentroid()
+            else -> {
+                recomputeCentroid()
+                resetVelocitySampling(timeMs)
+            }
         }
         return out
     }
@@ -193,7 +201,53 @@ class GestureInterpreter(
         dragCandidate = false
         dragging = false
         lastCentroidX = 0f; lastCentroidY = 0f
-        lastScrollVx = 0f; lastScrollVy = 0f; lastScrollTime = 0L
+        lastScrollVx = 0f; lastScrollVy = 0f
+        prevCentroidX = 0f; prevCentroidY = 0f; prevSampleTime = 0L
+        pendingCentroidX = 0f; pendingCentroidY = 0f; pendingSampleTime = 0L
+        havePending = false
+    }
+
+    /** (Re)anchors full-centroid velocity sampling at the current centroid/time, e.g. when
+     * two-finger tracking (re)starts. Clears any in-flight pending sample. */
+    private fun resetVelocitySampling(timeMs: Long) {
+        val (cx, cy) = centroid()
+        prevCentroidX = cx; prevCentroidY = cy; prevSampleTime = timeMs
+        pendingCentroidX = cx; pendingCentroidY = cy; pendingSampleTime = timeMs
+        havePending = false
+        lastScrollVx = 0f; lastScrollVy = 0f
+    }
+
+    /**
+     * Feeds one pointer's post-move full centroid into the batching sampler. Two-finger
+     * onMove events for both pointers commonly share one timestamp (one MotionEvent batch);
+     * only the LAST call for a given timestamp reflects the true (full) centroid, so we keep
+     * refreshing `pending` for as long as the timestamp doesn't change, and only turn it into
+     * a finalized `prev` sample (and therefore a velocity) once a new timestamp begins.
+     */
+    private fun sampleVelocity(cx: Float, cy: Float, timeMs: Long) {
+        if (!havePending) {
+            pendingCentroidX = cx; pendingCentroidY = cy; pendingSampleTime = timeMs
+            havePending = true
+        } else if (timeMs != pendingSampleTime) {
+            finalizePendingVelocitySample()
+            pendingCentroidX = cx; pendingCentroidY = cy; pendingSampleTime = timeMs
+            havePending = true
+        } else {
+            pendingCentroidX = cx; pendingCentroidY = cy
+        }
+    }
+
+    /** Turns the current pending sample into the new `prev` sample, updating the fling
+     * velocity from the full-centroid delta between the two. No-op if there's no pending
+     * sample yet, or if the elapsed time isn't positive (avoids dividing by <= 0). */
+    private fun finalizePendingVelocitySample() {
+        if (!havePending) return
+        val dt = pendingSampleTime - prevSampleTime
+        if (dt > 0L) {
+            lastScrollVx = (pendingCentroidX - prevCentroidX) / dt * 1000f
+            lastScrollVy = (pendingCentroidY - prevCentroidY) / dt * 1000f
+        }
+        prevCentroidX = pendingCentroidX; prevCentroidY = pendingCentroidY; prevSampleTime = pendingSampleTime
     }
 
     private fun centroid(): Pair<Float, Float> {
