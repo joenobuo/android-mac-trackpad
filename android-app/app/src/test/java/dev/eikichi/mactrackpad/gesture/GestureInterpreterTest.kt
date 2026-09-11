@@ -112,6 +112,17 @@ class GestureInterpreterTest {
     }
 
     @Test
+    fun threeFingerTapEmitsNothing() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 140f, 100f, 5)
+        g.onDown(2, 180f, 100f, 10)
+        g.onUp(2, 180f, 100f, 40)
+        g.onUp(1, 140f, 100f, 45)
+        assertEquals(emptyList<TrackpadAction>(), g.onUp(0, 100f, 100f, 50))
+    }
+
+    @Test
     fun droppingToOneFingerDoesNotResumeMove() {
         val g = gi()
         g.onDown(0, 0f, 0f, 0)

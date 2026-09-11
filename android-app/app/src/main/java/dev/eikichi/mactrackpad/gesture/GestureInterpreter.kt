@@ -60,7 +60,12 @@ class GestureInterpreter(
                 recomputeCentroid()
                 emptyList()
             }
-            else -> { mode = Mode.ENDED; emptyList() } // 3+ fingers: stop interpreting until reset
+            else -> { // 3+ fingers: stop interpreting until reset
+                mode = Mode.ENDED
+                twoFingerTapPending = false
+                twoFingerTapQualifies = true
+                emptyList()
+            }
         }
     }
 
