@@ -1,0 +1,243 @@
+package dev.eikichi.mactrackpad.net
+
+import android.util.Log
+import dev.eikichi.mactrackpad.protocol.Message
+import dev.eikichi.mactrackpad.protocol.Wire
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.min
+
+sealed interface ConnectionState {
+    data class Disconnected(val reason: String? = null) : ConnectionState
+    data class Connecting(val host: String) : ConnectionState
+    data class Pairing(val host: String) : ConnectionState
+    data class Connected(val hostName: String) : ConnectionState
+}
+
+/** Accumulates cursor deltas between flushes so the wire sees at most one `mv` per tick. */
+class MoveCoalescer {
+    private var dx = 0f
+    private var dy = 0f
+    private var dirty = false
+
+    @Synchronized fun add(x: Float, y: Float) { dx += x; dy += y; dirty = true }
+
+    @Synchronized fun drain(): Pair<Float, Float>? {
+        if (!dirty) return null
+        val r = dx to dy
+        dx = 0f; dy = 0f; dirty = false
+        return r
+    }
+}
+
+/**
+ * Owns the WebSocket to the Mac. Every piece of mutable state below is confined to [conn], a
+ * single-threaded dispatcher: OkHttp callbacks, public entry points and the flush/ping loops all
+ * hop onto it before touching anything, so there is exactly one mutation context. The only
+ * exception is [coalescer], which is internally `@Synchronized` and fed straight from the UI.
+ */
+class ConnectionManager(
+    private val scope: CoroutineScope,
+    private val repo: PairingRepository,
+    private val deviceName: String,
+    injectedConn: CoroutineDispatcher? = null,
+) {
+    /** Owned (and closed by [shutdown]) only when the caller did not inject a dispatcher. */
+    private val ownsDispatcher = injectedConn == null
+    private val conn: CoroutineDispatcher = injectedConn
+        ?: Executors.newSingleThreadExecutor { r -> Thread(r, "mactrackpad-conn") }.asCoroutineDispatcher()
+
+    companion object {
+        private const val TAG = "Conn"
+        const val FLUSH_MS = 8L
+        const val PING_MS = 5000L
+        /** Errors that mean retrying cannot help; never auto-reconnect after these. */
+        private val FATAL_CODES = setOf("badToken", "badVersion", "protocol")
+    }
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected())
+    val state: StateFlow<ConnectionState> = _state
+
+    // --- all of the following are @conn-confined ---
+    private var socket: WebSocket? = null
+    private var target: Triple<String, Int, String?>? = null   // host, port, token
+    private var reconnectJob: Job? = null
+    private var flushJob: Job? = null
+    private var pingJob: Job? = null
+    private var missedPongs = 0
+    private var backoffMs = 1000L
+    private var userDisconnected = false
+    // ---
+
+    private val coalescer = MoveCoalescer()
+
+    fun connect(host: String, port: Int, token: String?) {
+        scope.launch(conn) {
+            userDisconnected = false
+            target = Triple(host, port, token)
+            reconnectJob?.cancel()
+            open()
+        }
+    }
+
+    /** Must run on [conn] so the `socket` field is assigned before any callback is processed. */
+    private fun open() {
+        val (host, port, token) = target ?: return
+        socket?.cancel()
+        _state.value = ConnectionState.Connecting(host)
+        val req = Request.Builder().url("ws://$host:$port/").build()
+        socket = client.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                scope.launch(conn) {
+                    if (webSocket !== socket) return@launch
+                    val id = repo.deviceId()
+                    if (webSocket !== socket) return@launch
+                    webSocket.send(Wire.encode(Message.Hello(deviceId = id, name = deviceName, token = token)))
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                scope.launch(conn) {
+                    if (webSocket !== socket) return@launch
+                    val msg = runCatching { Wire.decode(text) }
+                        .getOrElse { Log.w(TAG, "bad msg $text"); return@launch }
+                    handle(msg, host, port)
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.w(TAG, "failure", t)
+                scope.launch(conn) {
+                    if (webSocket !== socket) return@launch
+                    closed("接続失敗: ${t.message}")
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                scope.launch(conn) {
+                    if (webSocket !== socket) return@launch
+                    closed(reason.ifEmpty { null })
+                }
+            }
+        })
+    }
+
+    private suspend fun handle(msg: Message, host: String, port: Int) {
+        when (msg) {
+            is Message.PairPin -> _state.value = ConnectionState.Pairing(host)
+            is Message.Paired -> {
+                repo.save(Pairing(host, port, msg.token, msg.macAddr, msg.hostName))
+                target = Triple(host, port, msg.token)
+                onReady(msg.hostName)
+            }
+            is Message.Ready -> onReady(msg.hostName)
+            is Message.Err -> {
+                // badToken: the stored pairing is worthless, drop it. badVersion / protocol: retrying
+                // cannot help, so stop reconnecting but keep the pairing for a later app version.
+                if (msg.code == "badToken") { repo.clear(); target = null }
+                if (msg.code in FATAL_CODES) userDisconnected = true
+                if (msg.code == "badPin") {
+                    // Stay in pairing so the user can retype the PIN on the same socket.
+                    _state.value = ConnectionState.Pairing(host)
+                } else {
+                    _state.value = ConnectionState.Disconnected("${msg.code}: ${msg.msg}")
+                    socket?.close(1000, null)
+                }
+            }
+            is Message.Ping -> socket?.send(Wire.encode(Message.Pong))
+            is Message.Pong -> missedPongs = 0
+            else -> {}
+        }
+    }
+
+    private fun onReady(hostName: String) {
+        backoffMs = 1000
+        missedPongs = 0
+        _state.value = ConnectionState.Connected(hostName)
+        flushJob?.cancel()
+        flushJob = scope.launch(conn) {
+            while (isActive) {
+                delay(FLUSH_MS)
+                coalescer.drain()?.let { (dx, dy) -> socket?.send(Wire.encode(Message.Mv(dx, dy))) }
+            }
+        }
+        pingJob?.cancel()
+        pingJob = scope.launch(conn) {
+            while (isActive) {
+                delay(PING_MS)
+                // Spec: 2 missed pongs close the connection. The counter is incremented before
+                // each ping and reset by any `pong`, so it leads the misses by one: tick 1 sends
+                // the first ping, tick 2 sends with 1 unanswered, tick 3 sees 3 with 2 unanswered.
+                if (++missedPongs > 2) { socket?.cancel(); return@launch }
+                socket?.send(Wire.encode(Message.Ping))
+            }
+        }
+    }
+
+    /** Runs on [conn]; only ever reached for the socket that is still current. */
+    private fun closed(reason: String?) {
+        flushJob?.cancel(); pingJob?.cancel()
+        socket = null
+        if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
+        if (!userDisconnected && target?.third != null) scheduleReconnect()
+    }
+
+    private fun scheduleReconnect() {
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch(conn) {
+            delay(backoffMs)
+            backoffMs = min(backoffMs * 2, 10_000)
+            if (!userDisconnected) open()
+        }
+    }
+
+    fun submitPin(pin: String) {
+        scope.launch(conn) { socket?.send(Wire.encode(Message.Pair(pin))) }
+    }
+
+    fun move(dx: Float, dy: Float) { if (_state.value is ConnectionState.Connected) coalescer.add(dx, dy) }
+
+    fun send(m: Message) {
+        if (_state.value !is ConnectionState.Connected) return
+        scope.launch(conn) { socket?.send(Wire.encode(m)) }
+    }
+
+    /** Tear down for good: disconnect and release the dispatcher thread we created. */
+    fun shutdown() {
+        disconnect()
+        if (ownsDispatcher) (conn as? ExecutorCoroutineDispatcher)?.close()
+    }
+
+    fun disconnect() {
+        scope.launch(conn) {
+            userDisconnected = true
+            reconnectJob?.cancel()
+            socket?.close(1000, "bye")
+            closed(null)
+        }
+    }
+}
