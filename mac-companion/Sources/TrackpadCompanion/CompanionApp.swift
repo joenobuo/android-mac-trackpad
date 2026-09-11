@@ -3,12 +3,29 @@ import TrackpadCore
 
 @main
 struct CompanionApp: App {
-    @StateObject private var state = AppState()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
         MenuBarExtra("MacTrackpad", systemImage: "hand.point.up.left") {
-            MenuContent(state: state)
+            MenuContent(state: delegate.state)
+                .onChange(of: delegate.state.accelerationEnabled) { _, on in delegate.server?.setAcceleration(on) }
         }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+    let state = AppState()
+    private(set) var server: Server?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Start the listener before the Accessibility gate: `ensureTrusted` may run a modal
+        // alert, which blocks the main run loop until the user dismisses it.
+        let s = Server(state: state)
+        s.start()
+        server = s
+        Task { await state.refreshDevices() }
+        _ = AccessibilityGate.ensureTrusted()
     }
 }
 
