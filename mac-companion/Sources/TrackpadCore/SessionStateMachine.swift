@@ -1,0 +1,94 @@
+import Foundation
+
+public enum SessionState: Equatable, Sendable {
+    case awaitingHello
+    case pairing(deviceId: String, name: String)
+    case authenticated(deviceId: String)
+    case closed
+}
+
+public enum SessionInput: Equatable, Sendable {
+    case received(Message)
+    case pairingStarted
+    case pairingBusy
+    case pinAccepted(token: String)
+    case pinRejected(PairingError)
+    case authSucceeded
+    case authFailed
+}
+
+public enum SessionEffect: Equatable, Sendable {
+    case send(Message)
+    case beginPairing
+    case verifyPin(String)
+    case authenticate(deviceId: String, token: String)
+    case inject(Message)
+    case close
+}
+
+public struct SessionStateMachine: Sendable {
+    public static let protocolVersion = 1
+    public private(set) var state: SessionState = .awaitingHello
+    private let hostName: String
+    private let macAddr: String
+    private var pendingAuth = false
+
+    public init(hostName: String, macAddr: String) {
+        self.hostName = hostName
+        self.macAddr = macAddr
+    }
+
+    private mutating func fail(_ code: String, _ msg: String) -> [SessionEffect] {
+        state = .closed
+        return [.send(.err(code: code, msg: msg)), .close]
+    }
+
+    public mutating func handle(_ input: SessionInput) -> [SessionEffect] {
+        if case .received(.ping) = input { return [.send(.pong)] }
+        if case .received(.pong) = input { return [] }
+        if state == .closed { return [] }
+
+        switch (state, input) {
+        case (.awaitingHello, .received(.hello(let v, let deviceId, let name, let token))):
+            guard v == Self.protocolVersion else { return fail("badVersion", "unsupported protocol version \(v)") }
+            if let token {
+                state = .authenticated(deviceId: deviceId) // provisional until authSucceeded
+                pendingAuth = true
+                return [.authenticate(deviceId: deviceId, token: token)]
+            }
+            state = .pairing(deviceId: deviceId, name: name)
+            return [.beginPairing]
+        case (.awaitingHello, .received):
+            return fail("protocol", "expected hello")
+
+        case (.pairing, .pairingStarted):
+            return [.send(.pairPin)]
+        case (.pairing, .pairingBusy):
+            return fail("busy", "another device is pairing")
+        case (.pairing, .received(.pair(let pin))):
+            return [.verifyPin(pin)]
+        case (.pairing(let deviceId, _), .pinAccepted(let token)):
+            state = .authenticated(deviceId: deviceId)
+            return [.send(.paired(token: token, macAddr: macAddr, hostName: hostName))]
+        case (.pairing, .pinRejected(.badPin)):
+            return [.send(.err(code: "badPin", msg: "wrong pin"))]
+        case (.pairing, .pinRejected(.pinExpired)):
+            return fail("pinExpired", "pin expired")
+        case (.pairing, .pinRejected(.busy)):
+            return fail("busy", "another device is pairing")
+
+        case (.authenticated, .authSucceeded):
+            pendingAuth = false
+            return [.send(.ready(hostName: hostName))]
+        case (.authenticated, .authFailed):
+            return fail("badToken", "unknown device or token")
+        case (.authenticated, .received(let msg)) where !pendingAuth:
+            switch msg {
+            case .mv, .btn, .click, .scr, .zoom, .txt, .key, .wakeDisplay: return [.inject(msg)]
+            default: return []
+            }
+        default:
+            return []
+        }
+    }
+}
