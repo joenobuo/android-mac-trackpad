@@ -88,6 +88,11 @@ fun TrackpadScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onSend(Message.Click(a.button, a.count))
                                     }
+                                    // Scroll/ButtonDown/ButtonUp/Fling wiring lands in later Phase 2 tasks.
+                                    is TrackpadAction.Scroll,
+                                    is TrackpadAction.ButtonDown,
+                                    is TrackpadAction.ButtonUp,
+                                    is TrackpadAction.Fling -> {}
                                 }
                             }
                         } finally {

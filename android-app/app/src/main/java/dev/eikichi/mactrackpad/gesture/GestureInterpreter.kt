@@ -6,53 +6,149 @@ import kotlin.math.max
 sealed interface TrackpadAction {
     data class Move(val dx: Float, val dy: Float) : TrackpadAction
     data class Click(val button: String, val count: Int = 1) : TrackpadAction
+    data class Scroll(val dx: Float, val dy: Float) : TrackpadAction
+    data class ButtonDown(val button: String) : TrackpadAction
+    data class ButtonUp(val button: String) : TrackpadAction
+    data class Fling(val vx: Float, val vy: Float) : TrackpadAction
 }
 
 /**
  * Pure touch → trackpad action state machine. Coordinates are pixels; the caller converts
- * emitted deltas to dp/sensitivity before sending. Phase 1 handles one pointer only.
+ * emitted deltas to dp/sensitivity before sending.
+ *
+ * Modes:
+ *  - Idle: no pointers down.
+ *  - OneFinger: exactly one pointer; drag → Move, quick still lift → left Click.
+ *  - TwoFinger: two pointers; centroid move → Scroll, quick still lift of both → right Click.
+ *  - Once a gesture escalates (2nd finger, or a drag lock in Task 2) it does not fall back
+ *    to one-finger Move until all fingers lift.
  */
 class GestureInterpreter(
     val tapTimeoutMs: Long = 200,
     val tapSlopPx: Float,
 ) {
-    private var activeId: Int? = null
-    private var downTime = 0L
-    private var downX = 0f
-    private var downY = 0f
-    private var lastX = 0f
-    private var lastY = 0f
-    private var maxExcursion = 0f
+    private data class P(var x: Float, var y: Float, val downTime: Long, val downX: Float, val downY: Float, var maxExcursion: Float)
+
+    private val pointers = LinkedHashMap<Int, P>()
+    private var mode = Mode.IDLE
+    private var lastCentroidX = 0f
+    private var lastCentroidY = 0f
+    // once true, no more one-finger Move for the rest of this touch sequence
+    private var escalated = false
+
+    // Two-finger-tap (right click) bookkeeping. A tap is only recognized when the two
+    // lifts happen back-to-back with nothing else (no move, no new down) in between.
+    private var twoFingerTapPending = false
+    private var twoFingerTapQualifies = true
+    private var twoFingerFirstLiftJustHappened = false
+
+    private enum class Mode { IDLE, ONE, TWO, ENDED }
 
     fun onDown(pointerId: Int, x: Float, y: Float, timeMs: Long): List<TrackpadAction> {
-        if (activeId != null) return emptyList()
-        activeId = pointerId
-        downTime = timeMs
-        downX = x; downY = y
-        lastX = x; lastY = y
-        maxExcursion = 0f
-        return emptyList()
+        if (twoFingerFirstLiftJustHappened) {
+            twoFingerFirstLiftJustHappened = false
+            twoFingerTapPending = false
+        }
+        pointers[pointerId] = P(x, y, timeMs, x, y, 0f)
+        return when (pointers.size) {
+            1 -> { mode = Mode.ONE; emptyList() }
+            2 -> {
+                mode = Mode.TWO
+                escalated = true
+                twoFingerTapPending = true
+                twoFingerTapQualifies = true
+                recomputeCentroid()
+                emptyList()
+            }
+            else -> { mode = Mode.ENDED; emptyList() } // 3+ fingers: stop interpreting until reset
+        }
     }
 
     fun onMove(pointerId: Int, x: Float, y: Float, timeMs: Long): List<TrackpadAction> {
-        if (pointerId != activeId) return emptyList()
-        val dx = x - lastX
-        val dy = y - lastY
-        lastX = x; lastY = y
-        maxExcursion = max(maxExcursion, hypot(x - downX, y - downY))
-        if (dx == 0f && dy == 0f) return emptyList()
-        return listOf(TrackpadAction.Move(dx, dy))
+        if (twoFingerFirstLiftJustHappened) {
+            twoFingerFirstLiftJustHappened = false
+            twoFingerTapPending = false
+        }
+        val p = pointers[pointerId] ?: return emptyList()
+        val dxOne = x - p.x
+        val dyOne = y - p.y
+        p.x = x; p.y = y
+        p.maxExcursion = max(p.maxExcursion, hypot(x - p.downX, y - p.downY))
+        return when (mode) {
+            Mode.ONE -> {
+                if (escalated) emptyList()
+                else if (dxOne == 0f && dyOne == 0f) emptyList()
+                else listOf(TrackpadAction.Move(dxOne, dyOne))
+            }
+            Mode.TWO -> {
+                val (cx, cy) = centroid()
+                val sdx = cx - lastCentroidX
+                val sdy = cy - lastCentroidY
+                lastCentroidX = cx; lastCentroidY = cy
+                if (sdx == 0f && sdy == 0f) emptyList()
+                else listOf(TrackpadAction.Scroll(sdx, sdy))
+            }
+            else -> emptyList()
+        }
     }
 
     fun onUp(pointerId: Int, x: Float, y: Float, timeMs: Long): List<TrackpadAction> {
-        if (pointerId != activeId) return emptyList()
-        activeId = null
-        val isTap = timeMs - downTime < tapTimeoutMs && maxExcursion <= tapSlopPx
-        return if (isTap) listOf(TrackpadAction.Click("l", 1)) else emptyList()
+        val p = pointers[pointerId] ?: return emptyList()
+        p.x = x; p.y = y
+        p.maxExcursion = max(p.maxExcursion, hypot(x - p.downX, y - p.downY))
+        val wasMode = mode
+        val liftedCount = pointers.size
+
+        val out = mutableListOf<TrackpadAction>()
+        if (wasMode == Mode.ONE && liftedCount == 1 && !escalated) {
+            val q = pointers.values.first()
+            if (timeMs - q.downTime < tapTimeoutMs && q.maxExcursion <= tapSlopPx) {
+                out += TrackpadAction.Click("l", 1)
+            }
+        } else if (twoFingerTapPending && (wasMode == Mode.TWO || twoFingerFirstLiftJustHappened)) {
+            // Accumulate quick+still eligibility across both lifts; only decide once the
+            // second (last) of the two fingers comes up, with nothing else in between.
+            val quick = timeMs - p.downTime < tapTimeoutMs && p.maxExcursion <= tapSlopPx
+            twoFingerTapQualifies = twoFingerTapQualifies && quick
+            if (liftedCount == 1) {
+                if (twoFingerTapQualifies) out += TrackpadAction.Click("r", 1)
+                twoFingerTapPending = false
+            }
+        }
+
+        pointers.remove(pointerId)
+        when (pointers.size) {
+            0 -> reset()
+            1 -> { mode = Mode.ENDED; twoFingerFirstLiftJustHappened = true } // dropped from two to one: do not resume Move
+            else -> recomputeCentroid()
+        }
+        return out
     }
 
     fun onCancel(): List<TrackpadAction> {
-        activeId = null
+        reset()
         return emptyList()
+    }
+
+    private fun reset() {
+        pointers.clear()
+        mode = Mode.IDLE
+        escalated = false
+        twoFingerTapPending = false
+        twoFingerTapQualifies = true
+        twoFingerFirstLiftJustHappened = false
+        lastCentroidX = 0f; lastCentroidY = 0f
+    }
+
+    private fun centroid(): Pair<Float, Float> {
+        var sx = 0f; var sy = 0f
+        for (p in pointers.values) { sx += p.x; sy += p.y }
+        val n = pointers.size.coerceAtLeast(1)
+        return (sx / n) to (sy / n)
+    }
+
+    private fun recomputeCentroid() {
+        val (cx, cy) = centroid()
+        lastCentroidX = cx; lastCentroidY = cy
     }
 }
