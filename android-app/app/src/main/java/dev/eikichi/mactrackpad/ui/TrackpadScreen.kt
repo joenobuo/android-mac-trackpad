@@ -61,33 +61,40 @@ fun TrackpadScreen(
                 .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.large)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            val t = System.currentTimeMillis()
-                            val actions = mutableListOf<TrackpadAction>()
-                            for (c in ev.changes) {
-                                val id = c.id.value.toInt()
-                                val p = c.position
-                                // Per-pointer transitions: the event type describes the event as a
-                                // whole, so a second finger going down would otherwise re-fire
-                                // onDown for fingers that were already pressed.
-                                when {
-                                    c.changedToDown() -> actions += interpreter.onDown(id, p.x, p.y, t)
-                                    c.changedToUp() -> actions += interpreter.onUp(id, p.x, p.y, t)
-                                    c.pressed && c.positionChanged() -> actions += interpreter.onMove(id, p.x, p.y, t)
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val t = System.currentTimeMillis()
+                                val actions = mutableListOf<TrackpadAction>()
+                                for (c in ev.changes) {
+                                    val id = c.id.value.toInt()
+                                    val p = c.position
+                                    // Per-pointer transitions: the event type describes the event as a
+                                    // whole, so a second finger going down would otherwise re-fire
+                                    // onDown for fingers that were already pressed.
+                                    when {
+                                        c.changedToDown() -> actions += interpreter.onDown(id, p.x, p.y, t)
+                                        c.changedToUp() -> actions += interpreter.onUp(id, p.x, p.y, t)
+                                        c.pressed && c.positionChanged() -> actions += interpreter.onMove(id, p.x, p.y, t)
+                                        // Stream ended without a proper up (e.g. cancelled): drop the
+                                        // gesture instead of leaving the pointer stuck as active.
+                                        !c.pressed -> actions += interpreter.onCancel()
+                                    }
+                                    c.consume()
                                 }
-                                c.consume()
+                                for (a in actions) when (a) {
+                                    is TrackpadAction.Move -> {
+                                        val k = sensitivity / density.density
+                                        onMove(a.dx * k, a.dy * k)
+                                    }
+                                    is TrackpadAction.Click -> {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onSend(Message.Click(a.button, a.count))
+                                    }
+                                }
                             }
-                            for (a in actions) when (a) {
-                                is TrackpadAction.Move -> {
-                                    val k = sensitivity / density.density
-                                    onMove(a.dx * k, a.dy * k)
-                                }
-                                is TrackpadAction.Click -> {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onSend(Message.Click(a.button, a.count))
-                                }
-                            }
+                        } finally {
+                            interpreter.onCancel()
                         }
                     }
                 },

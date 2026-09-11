@@ -5,6 +5,7 @@ import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.protocol.Wire
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -54,9 +55,13 @@ class ConnectionManager(
     private val scope: CoroutineScope,
     private val repo: PairingRepository,
     private val deviceName: String,
-    private val conn: CoroutineDispatcher =
-        Executors.newSingleThreadExecutor { r -> Thread(r, "mactrackpad-conn") }.asCoroutineDispatcher(),
+    injectedConn: CoroutineDispatcher? = null,
 ) {
+    /** Owned (and closed by [shutdown]) only when the caller did not inject a dispatcher. */
+    private val ownsDispatcher = injectedConn == null
+    private val conn: CoroutineDispatcher = injectedConn
+        ?: Executors.newSingleThreadExecutor { r -> Thread(r, "mactrackpad-conn") }.asCoroutineDispatcher()
+
     companion object {
         private const val TAG = "Conn"
         const val FLUSH_MS = 8L
@@ -184,7 +189,9 @@ class ConnectionManager(
         pingJob = scope.launch(conn) {
             while (isActive) {
                 delay(PING_MS)
-                if (++missedPongs > 2) { socket?.cancel(); return@launch }
+                // Spec: close on the 2nd consecutive unanswered ping. `missedPongs` is reset by
+                // any `pong`, so reaching 2 here means the previous pings went unanswered.
+                if (++missedPongs >= 2) { socket?.cancel(); return@launch }
                 socket?.send(Wire.encode(Message.Ping))
             }
         }
@@ -216,6 +223,12 @@ class ConnectionManager(
     fun send(m: Message) {
         if (_state.value !is ConnectionState.Connected) return
         scope.launch(conn) { socket?.send(Wire.encode(m)) }
+    }
+
+    /** Tear down for good: disconnect and release the dispatcher thread we created. */
+    fun shutdown() {
+        disconnect()
+        if (ownsDispatcher) (conn as? ExecutorCoroutineDispatcher)?.close()
     }
 
     fun disconnect() {

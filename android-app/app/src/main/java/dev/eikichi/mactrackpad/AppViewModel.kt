@@ -31,12 +31,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun autoConnect() {
         if (autoConnectJob?.isActive == true) return
-        if (connection.state.value.let { it is ConnectionState.Connected || it is ConnectionState.Connecting }) return
+        // Anything but Disconnected means a socket is already live (Connecting/Pairing/Connected);
+        // `Paired` is persisted before `ready`, so the re-check below can see `Pairing`.
+        if (connection.state.value !is ConnectionState.Disconnected) return
         autoConnectJob = viewModelScope.launch {
             val p: Pairing = repo.pairing.filterNotNull().first()
-            val s = connection.state.value
-            if (s is ConnectionState.Connected || s is ConnectionState.Connecting) return@launch
+            if (connection.state.value !is ConnectionState.Disconnected) return@launch
             connection.connect(p.host, p.port, p.token)
+        }
+    }
+
+    init {
+        // A live connection makes any pending auto-connect wait obsolete.
+        viewModelScope.launch {
+            connection.state.collect { if (it is ConnectionState.Connected) autoConnectJob?.cancel() }
         }
     }
 
@@ -45,5 +53,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { connection.disconnect(); repo.clear() }
     }
 
-    override fun onCleared() { discovery.stop() }
+    override fun onCleared() {
+        super.onCleared()
+        discovery.stop()
+        connection.shutdown()
+    }
 }
