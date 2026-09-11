@@ -9,15 +9,28 @@ actor Session {
     private let store: PairingStore
     private let injector: EventInjector
     private let state: AppState
+    private let onClose: @Sendable (String) -> Void
     private var pingTask: Task<Void, Never>?
     private var missedPongs = 0
     private var closed = false
 
-    init(connection: NWConnection, store: PairingStore, injector: EventInjector, state: AppState, hostName: String, macAddr: String) {
+    /// Ownership of the shared UI/injector state, so one session's close never clobbers another's.
+    private var publishedPin = false
+    private var publishedName = false
+    private var authenticated = false
+
+    /// Sends still in flight; the connection is only cancelled once they drain, so a final
+    /// `err` frame is not aborted by `connection.cancel()`.
+    private var pendingSends = 0
+    private var cancelWhenDrained = false
+
+    init(connection: NWConnection, store: PairingStore, injector: EventInjector, state: AppState,
+         hostName: String, macAddr: String, onClose: @escaping @Sendable (String) -> Void) {
         self.connection = connection
         self.store = store
         self.injector = injector
         self.state = state
+        self.onClose = onClose
         self.machine = SessionStateMachine(hostName: hostName, macAddr: macAddr)
     }
 
@@ -37,7 +50,9 @@ actor Session {
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
-                guard let self else { return }
+                // `try?` swallows cancellation, so re-check before ticking.
+                if Task.isCancelled { return }
+                guard let self, await !self.isClosed else { return }
                 await self.tickPing()
             }
         }
@@ -50,11 +65,15 @@ actor Session {
     }
 
     private func receiveLoop() {
-        connection.receiveMessage { [weak self] data, _, _, error in
+        connection.receiveMessage { [weak self] data, context, isComplete, error in
             guard let self else { return }
+            let isClose = (context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                as? NWProtocolWebSocket.Metadata)?.opcode == .close
+            let peerFinished = isClose || (isComplete && data == nil)
             Task {
                 if let data, let msg = try? Message.decode(data) { await self.handle(.received(msg)) }
-                if error == nil, await !self.isClosed { await self.receiveLoop() }
+                if error != nil || peerFinished { await self.close(); return }
+                if await !self.isClosed { await self.receiveLoop() }
             }
         }
     }
@@ -65,7 +84,19 @@ actor Session {
         guard let data = try? msg.encode() else { return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let ctx = NWConnection.ContentContext(identifier: "text", metadata: [meta])
-        connection.send(content: data, contentContext: ctx, isComplete: true, completion: .contentProcessed { _ in })
+        pendingSends += 1
+        connection.send(content: data, contentContext: ctx, isComplete: true,
+                        completion: .contentProcessed { [weak self] _ in
+            Task { await self?.sendCompleted() }
+        })
+    }
+
+    private func sendCompleted() {
+        pendingSends = max(pendingSends - 1, 0)
+        if cancelWhenDrained, pendingSends == 0 {
+            cancelWhenDrained = false
+            connection.cancel()
+        }
     }
 
     private func handle(_ input: SessionInput) async {
@@ -82,6 +113,7 @@ actor Session {
         case .beginPairing:
             do {
                 let pin = try await store.beginPairing(sessionId: id)
+                publishedPin = true
                 await MainActor.run { state.pin = pin; state.status = "ペアリング待ち" }
                 await handle(.pairingStarted)
             } catch {
@@ -91,6 +123,9 @@ actor Session {
             guard case .pairing(let deviceId, let name) = machine.state else { return }
             do {
                 let token = try await store.verifyPin(pin, sessionId: id, deviceId: deviceId, name: name)
+                publishedPin = false
+                publishedName = true
+                authenticated = true
                 await MainActor.run { state.pin = nil; state.connectedDeviceName = name; state.status = "接続中" }
                 await state.refreshDevices()
                 await handle(.pinAccepted(token: token))
@@ -103,6 +138,8 @@ actor Session {
             let ok = await store.authenticate(deviceId: deviceId, token: token)
             if ok {
                 let name = await store.devices().first { $0.deviceId == deviceId }?.name ?? deviceId
+                publishedName = true
+                authenticated = true
                 await MainActor.run { state.connectedDeviceName = name; state.status = "接続中" }
             }
             await handle(ok ? .authSucceeded : .authFailed)
@@ -113,13 +150,20 @@ actor Session {
         guard !closed else { return }
         closed = true
         pingTask?.cancel()
-        connection.cancel()
+        if pendingSends > 0 { cancelWhenDrained = true } else { connection.cancel() }
+        let hadPin = publishedPin
+        let hadName = publishedName
+        let wasAuthenticated = authenticated
+        publishedPin = false
+        publishedName = false
+        onClose(id)
         Task {
             await store.cancelPairing(sessionId: id)
-            await injector.releaseAll()
+            if wasAuthenticated { await injector.releaseAll() }
+            guard hadPin || hadName else { return }
             await MainActor.run {
-                state.pin = nil
-                state.connectedDeviceName = nil
+                if hadPin { state.pin = nil }
+                if hadName { state.connectedDeviceName = nil }
                 state.status = "待受中 (ポート \(Server.port))"
             }
         }

@@ -50,7 +50,8 @@ final class Server: @unchecked Sendable {
             l.newConnectionHandler = { [weak self] conn in
                 guard let self else { return }
                 let session = Session(connection: conn, store: self.store, injector: self.injector,
-                                      state: self.state, hostName: self.hostName, macAddr: self.macAddr)
+                                      state: self.state, hostName: self.hostName, macAddr: self.macAddr,
+                                      onClose: { [weak self] id in self?.remove(id: id) })
                 self.lock.withLock { self.sessions[session.id] = session }
                 Task { await session.start() }
             }
@@ -60,6 +61,9 @@ final class Server: @unchecked Sendable {
             state.status = "起動失敗: \(error)"
         }
     }
+
+    /// Called by a `Session` when it closes, so finished sessions do not accumulate.
+    func remove(id: String) { lock.withLock { _ = sessions.removeValue(forKey: id) } }
 
     @MainActor
     func setAcceleration(_ on: Bool) { injector.setAcceleration(on) }
