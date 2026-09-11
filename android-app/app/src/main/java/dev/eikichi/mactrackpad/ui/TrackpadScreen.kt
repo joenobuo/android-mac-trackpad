@@ -76,9 +76,6 @@ fun TrackpadScreen(
                                         c.changedToDown() -> actions += interpreter.onDown(id, p.x, p.y, t)
                                         c.changedToUp() -> actions += interpreter.onUp(id, p.x, p.y, t)
                                         c.pressed && c.positionChanged() -> actions += interpreter.onMove(id, p.x, p.y, t)
-                                        // Stream ended without a proper up (e.g. cancelled): drop the
-                                        // gesture instead of leaving the pointer stuck as active.
-                                        !c.pressed -> actions += interpreter.onCancel()
                                     }
                                     c.consume()
                                 }

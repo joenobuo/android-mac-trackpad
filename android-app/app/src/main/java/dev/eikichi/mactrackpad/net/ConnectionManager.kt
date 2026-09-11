@@ -189,9 +189,10 @@ class ConnectionManager(
         pingJob = scope.launch(conn) {
             while (isActive) {
                 delay(PING_MS)
-                // Spec: close on the 2nd consecutive unanswered ping. `missedPongs` is reset by
-                // any `pong`, so reaching 2 here means the previous pings went unanswered.
-                if (++missedPongs >= 2) { socket?.cancel(); return@launch }
+                // Spec: 2 missed pongs close the connection. The counter is incremented before
+                // each ping and reset by any `pong`, so it leads the misses by one: tick 1 sends
+                // the first ping, tick 2 sends with 1 unanswered, tick 3 sees 3 with 2 unanswered.
+                if (++missedPongs > 2) { socket?.cancel(); return@launch }
                 socket?.send(Wire.encode(Message.Ping))
             }
         }
