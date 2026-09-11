@@ -203,6 +203,35 @@ class GestureInterpreterTest {
     }
 
     @Test
+    fun suppressTapsSilencesLeftClickButKeepsMove() {
+        val g = gi()
+        g.suppressTaps = true
+        g.onDown(0, 100f, 100f, 0)
+        assertEquals(listOf(TrackpadAction.Move(3f, 1f)), g.onMove(0, 103f, 101f, 50))
+        // quick still lift would normally be a left Click; suppressed here.
+        assertEquals(emptyList<TrackpadAction>(), g.onUp(0, 103f, 101f, 120))
+    }
+
+    @Test
+    fun suppressTapsSilencesRightClickButKeepsScroll() {
+        val g = gi()
+        g.suppressTaps = true
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)                 // centroid (150,100)
+        val a1 = g.onMove(0, 100f, 110f, 20)
+        val a2 = g.onMove(1, 200f, 110f, 21)
+        val scrolls = (a1 + a2).filterIsInstance<TrackpadAction.Scroll>()
+        assertEquals(10f, scrolls.sumOf { it.dy.toDouble() }.toFloat(), 0.001f)
+        // Reset to a fresh quick two-finger tap: right Click must be suppressed.
+        val g2 = gi()
+        g2.suppressTaps = true
+        g2.onDown(0, 100f, 100f, 0)
+        g2.onDown(1, 140f, 100f, 10)
+        g2.onUp(0, 101f, 100f, 120)
+        assertEquals(emptyList<TrackpadAction>(), g2.onUp(1, 141f, 100f, 130))
+    }
+
+    @Test
     fun batchedSameTimestampFastFlickStillEmitsFling() {
         // Real two-finger onMove events for both pointers usually arrive under one shared
         // MotionEvent timestamp. Velocity must be sampled from the FULL centroid once per

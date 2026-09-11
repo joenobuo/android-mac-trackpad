@@ -31,6 +31,12 @@ class GestureInterpreter(
     private data class P(var x: Float, var y: Float, val downTime: Long, val downX: Float, val downY: Float, var maxExcursion: Float)
 
     private val pointers = LinkedHashMap<Int, P>()
+
+    /** When true, quick-still taps do NOT emit a left/right Click (used while a volume button is
+     * held so a finger tap can start a drag/select instead of clicking). Move/Scroll/Drag/Fling
+     * are unaffected. */
+    var suppressTaps: Boolean = false
+
     private var mode = Mode.IDLE
     private var lastCentroidX = 0f
     private var lastCentroidY = 0f
@@ -151,7 +157,7 @@ class GestureInterpreter(
         } else if (wasMode == Mode.ONE && liftedCount == 1 && !escalated) {
             val q = pointers.values.first()
             if (timeMs - q.downTime < tapTimeoutMs && q.maxExcursion <= tapSlopPx) {
-                out += TrackpadAction.Click("l", 1)
+                if (!suppressTaps) out += TrackpadAction.Click("l", 1)
                 lastTapUpTime = timeMs
             }
         } else if (twoFingerTapPending && (wasMode == Mode.TWO || twoFingerFirstLiftJustHappened)) {
@@ -160,7 +166,7 @@ class GestureInterpreter(
             val quick = timeMs - p.downTime < tapTimeoutMs && p.maxExcursion <= tapSlopPx
             twoFingerTapQualifies = twoFingerTapQualifies && quick
             if (liftedCount == 1) {
-                if (twoFingerTapQualifies) out += TrackpadAction.Click("r", 1)
+                if (twoFingerTapQualifies && !suppressTaps) out += TrackpadAction.Click("r", 1)
                 twoFingerTapPending = false
             }
         }
