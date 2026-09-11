@@ -61,11 +61,12 @@ actor Session {
     }
 
     private func tickPing() {
-        // Spec: two consecutive unanswered pings close the connection. `missedPongs` is
-        // incremented when a ping is about to be sent and reset by any `pong`, so reaching 2
-        // here means the previous two pings both went unanswered.
+        // Spec: 2 missed pongs close the connection. `missedPongs` is incremented before each
+        // ping is sent and reset by any `pong`, so the counter leads the misses by one: tick 1
+        // sends the first ping (0 missed so far), tick 2 sends with 1 ping unanswered, and tick 3
+        // sees the counter at 3 with 2 pings unanswered — that is where we close.
         missedPongs += 1
-        if missedPongs >= 2 { close(); return }
+        if missedPongs > 2 { close(); return }
         send(.ping)
     }
 
