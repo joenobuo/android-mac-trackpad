@@ -15,7 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.net.DiscoveredMac
 
@@ -31,12 +34,28 @@ fun PairingScreen(
     services: List<DiscoveredMac>,
     state: ConnectionState,
     onStartDiscovery: () -> Unit,
+    onStopDiscovery: () -> Unit,
     onConnect: (host: String, port: Int) -> Unit,
     onSubmitPin: (String) -> Unit,
 ) {
     var manualHost by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { onStartDiscovery() }
+    // Browse only while this screen is actually in the foreground, and resume after ON_STOP.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> onStartDiscovery()
+                Lifecycle.Event.ON_STOP -> onStopDiscovery()
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            onStopDiscovery()
+        }
+    }
 
     Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Mac に接続", style = MaterialTheme.typography.headlineSmall)

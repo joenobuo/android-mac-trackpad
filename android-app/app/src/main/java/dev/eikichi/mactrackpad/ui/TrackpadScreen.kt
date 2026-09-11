@@ -15,7 +15,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -66,10 +68,13 @@ fun TrackpadScreen(
                             for (c in ev.changes) {
                                 val id = c.id.value.toInt()
                                 val p = c.position
+                                // Per-pointer transitions: the event type describes the event as a
+                                // whole, so a second finger going down would otherwise re-fire
+                                // onDown for fingers that were already pressed.
                                 when {
-                                    ev.type == PointerEventType.Press && c.pressed -> actions += interpreter.onDown(id, p.x, p.y, t)
-                                    ev.type == PointerEventType.Release && !c.pressed -> actions += interpreter.onUp(id, p.x, p.y, t)
-                                    ev.type == PointerEventType.Move -> actions += interpreter.onMove(id, p.x, p.y, t)
+                                    c.changedToDown() -> actions += interpreter.onDown(id, p.x, p.y, t)
+                                    c.changedToUp() -> actions += interpreter.onUp(id, p.x, p.y, t)
+                                    c.pressed && c.positionChanged() -> actions += interpreter.onMove(id, p.x, p.y, t)
                                 }
                                 c.consume()
                             }

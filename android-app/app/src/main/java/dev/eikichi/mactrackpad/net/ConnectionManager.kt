@@ -3,8 +3,10 @@ package dev.eikichi.mactrackpad.net
 import android.util.Log
 import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.protocol.Wire
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +17,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
@@ -41,12 +44,26 @@ class MoveCoalescer {
     }
 }
 
+/**
+ * Owns the WebSocket to the Mac. Every piece of mutable state below is confined to [conn], a
+ * single-threaded dispatcher: OkHttp callbacks, public entry points and the flush/ping loops all
+ * hop onto it before touching anything, so there is exactly one mutation context. The only
+ * exception is [coalescer], which is internally `@Synchronized` and fed straight from the UI.
+ */
 class ConnectionManager(
     private val scope: CoroutineScope,
     private val repo: PairingRepository,
     private val deviceName: String,
+    private val conn: CoroutineDispatcher =
+        Executors.newSingleThreadExecutor { r -> Thread(r, "mactrackpad-conn") }.asCoroutineDispatcher(),
 ) {
-    companion object { private const val TAG = "Conn"; const val FLUSH_MS = 8L; const val PING_MS = 5000L }
+    companion object {
+        private const val TAG = "Conn"
+        const val FLUSH_MS = 8L
+        const val PING_MS = 5000L
+        /** Errors that mean retrying cannot help; never auto-reconnect after these. */
+        private val FATAL_CODES = setOf("badToken", "badVersion", "protocol")
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
@@ -56,6 +73,7 @@ class ConnectionManager(
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected())
     val state: StateFlow<ConnectionState> = _state
 
+    // --- all of the following are @conn-confined ---
     private var socket: WebSocket? = null
     private var target: Triple<String, Int, String?>? = null   // host, port, token
     private var reconnectJob: Job? = null
@@ -64,15 +82,20 @@ class ConnectionManager(
     private var missedPongs = 0
     private var backoffMs = 1000L
     private var userDisconnected = false
+    // ---
+
     private val coalescer = MoveCoalescer()
 
     fun connect(host: String, port: Int, token: String?) {
-        userDisconnected = false
-        target = Triple(host, port, token)
-        reconnectJob?.cancel()
-        open()
+        scope.launch(conn) {
+            userDisconnected = false
+            target = Triple(host, port, token)
+            reconnectJob?.cancel()
+            open()
+        }
     }
 
+    /** Must run on [conn] so the `socket` field is assigned before any callback is processed. */
     private fun open() {
         val (host, port, token) = target ?: return
         socket?.cancel()
@@ -80,25 +103,41 @@ class ConnectionManager(
         val req = Request.Builder().url("ws://$host:$port/").build()
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                scope.launch {
+                scope.launch(conn) {
+                    if (webSocket !== socket) return@launch
                     val id = repo.deviceId()
+                    if (webSocket !== socket) return@launch
                     webSocket.send(Wire.encode(Message.Hello(deviceId = id, name = deviceName, token = token)))
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val msg = runCatching { Wire.decode(text) }.getOrElse { Log.w(TAG, "bad msg $text"); return }
-                scope.launch { handle(msg, host, port) }
+                scope.launch(conn) {
+                    if (webSocket !== socket) return@launch
+                    val msg = runCatching { Wire.decode(text) }
+                        .getOrElse { Log.w(TAG, "bad msg $text"); return@launch }
+                    handle(msg, host, port)
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w(TAG, "failure", t)
-                onClosed("接続失敗: ${t.message}")
+                scope.launch(conn) {
+                    if (webSocket !== socket) return@launch
+                    closed("接続失敗: ${t.message}")
+                }
             }
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { onClosed(reason.ifEmpty { null }) }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                scope.launch(conn) {
+                    if (webSocket !== socket) return@launch
+                    closed(reason.ifEmpty { null })
+                }
+            }
         })
     }
 
@@ -112,10 +151,17 @@ class ConnectionManager(
             }
             is Message.Ready -> onReady(msg.hostName)
             is Message.Err -> {
+                // badToken: the stored pairing is worthless, drop it. badVersion / protocol: retrying
+                // cannot help, so stop reconnecting but keep the pairing for a later app version.
                 if (msg.code == "badToken") { repo.clear(); target = null }
-                _state.value = ConnectionState.Disconnected("${msg.code}: ${msg.msg}")
-                if (msg.code != "badPin") { userDisconnected = msg.code == "badToken"; socket?.close(1000, null) }
-                else _state.value = ConnectionState.Pairing(host)
+                if (msg.code in FATAL_CODES) userDisconnected = true
+                if (msg.code == "badPin") {
+                    // Stay in pairing so the user can retype the PIN on the same socket.
+                    _state.value = ConnectionState.Pairing(host)
+                } else {
+                    _state.value = ConnectionState.Disconnected("${msg.code}: ${msg.msg}")
+                    socket?.close(1000, null)
+                }
             }
             is Message.Ping -> socket?.send(Wire.encode(Message.Pong))
             is Message.Pong -> missedPongs = 0
@@ -128,14 +174,14 @@ class ConnectionManager(
         missedPongs = 0
         _state.value = ConnectionState.Connected(hostName)
         flushJob?.cancel()
-        flushJob = scope.launch {
+        flushJob = scope.launch(conn) {
             while (isActive) {
                 delay(FLUSH_MS)
                 coalescer.drain()?.let { (dx, dy) -> socket?.send(Wire.encode(Message.Mv(dx, dy))) }
             }
         }
         pingJob?.cancel()
-        pingJob = scope.launch {
+        pingJob = scope.launch(conn) {
             while (isActive) {
                 delay(PING_MS)
                 if (++missedPongs > 2) { socket?.cancel(); return@launch }
@@ -144,7 +190,8 @@ class ConnectionManager(
         }
     }
 
-    private fun onClosed(reason: String?) {
+    /** Runs on [conn]; only ever reached for the socket that is still current. */
+    private fun closed(reason: String?) {
         flushJob?.cancel(); pingJob?.cancel()
         socket = null
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
@@ -153,23 +200,30 @@ class ConnectionManager(
 
     private fun scheduleReconnect() {
         reconnectJob?.cancel()
-        reconnectJob = scope.launch {
+        reconnectJob = scope.launch(conn) {
             delay(backoffMs)
             backoffMs = min(backoffMs * 2, 10_000)
             if (!userDisconnected) open()
         }
     }
 
-    fun submitPin(pin: String) { socket?.send(Wire.encode(Message.Pair(pin))) }
+    fun submitPin(pin: String) {
+        scope.launch(conn) { socket?.send(Wire.encode(Message.Pair(pin))) }
+    }
 
     fun move(dx: Float, dy: Float) { if (_state.value is ConnectionState.Connected) coalescer.add(dx, dy) }
 
-    fun send(m: Message) { if (_state.value is ConnectionState.Connected) socket?.send(Wire.encode(m)) }
+    fun send(m: Message) {
+        if (_state.value !is ConnectionState.Connected) return
+        scope.launch(conn) { socket?.send(Wire.encode(m)) }
+    }
 
     fun disconnect() {
-        userDisconnected = true
-        reconnectJob?.cancel()
-        socket?.close(1000, "bye")
-        onClosed(null)
+        scope.launch(conn) {
+            userDisconnected = true
+            reconnectJob?.cancel()
+            socket?.close(1000, "bye")
+            closed(null)
+        }
     }
 }

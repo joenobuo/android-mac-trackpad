@@ -30,6 +30,7 @@ class MainActivity : ComponentActivity() {
                             services = services,
                             state = state,
                             onStartDiscovery = { vm.discovery.start() },
+                            onStopDiscovery = { vm.discovery.stop() },
                             onConnect = { host, port -> vm.connection.connect(host, port, null) },
                             onSubmitPin = { vm.connection.submitPin(it) },
                         )
@@ -51,10 +52,5 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.autoConnect()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        vm.discovery.stop()
     }
 }
