@@ -20,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,12 +49,16 @@ private val specialKeys = listOf(
 private val modifierChips = listOf("⌘" to KeyMod.CMD, "⌃" to KeyMod.CTRL, "⌥" to KeyMod.OPT, "⇧" to KeyMod.SHIFT)
 
 @Composable
-fun KeyboardPanel(onSend: (Message) -> Unit, modifier: Modifier = Modifier) {
+fun KeyboardPanel(
+    onSend: (Message) -> Unit,
+    modifier: Modifier = Modifier,
+    mode: SendMode = SendMode.LIVE,
+    onModeChange: (SendMode) -> Unit = {},
+) {
     val haptic = LocalHapticFeedback.current
     val panel = remember { KeyPanelState() }
     val tracker = remember { CommitTracker() }
     var activeMods by remember { mutableStateOf(panel.active) }
-    var mode by rememberSaveable { mutableStateOf(SendMode.LIVE) }
     var value by remember { mutableStateOf(TextFieldValue("")) }
 
     fun sendKey(k: String) {
@@ -80,7 +83,7 @@ fun KeyboardPanel(onSend: (Message) -> Unit, modifier: Modifier = Modifier) {
                         selected = mode == m,
                         onClick = {
                             if (m == SendMode.LIVE && mode == SendMode.BATCH) clearField()
-                            mode = m
+                            onModeChange(m)
                         },
                         shape = SegmentedButtonDefaults.itemShape(i, SendMode.entries.size),
                     ) { Text(if (m == SendMode.LIVE) "ライブ" else "まとめ") }

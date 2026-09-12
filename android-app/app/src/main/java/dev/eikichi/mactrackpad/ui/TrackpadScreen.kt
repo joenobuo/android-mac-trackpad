@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,12 +54,18 @@ fun TrackpadScreen(
     suppressTaps: Boolean = false,
     wakeState: WakeState = WakeState.Idle,
     onWake: () -> Unit = {},
+    scrollInvert: Boolean = false,
+    tapToClick: Boolean = true,
+    textSendMode: SendMode = SendMode.LIVE,
+    onTextSendModeChange: (SendMode) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val interpreter = remember { GestureInterpreter(tapSlopPx = with(density) { 10.dp.toPx() }) }
     // Reflect the external suppressTaps state into the interpreter on every recomposition.
     interpreter.suppressTaps = suppressTaps
+    interpreter.tapToClick = tapToClick
     val inertia = remember { ScrollInertia() }
     val scope = rememberCoroutineScope()
     // A single in-flight inertia coroutine; restarted on each Fling, cancelled on new touch.
@@ -91,7 +98,10 @@ fun TrackpadScreen(
             IconButton(onClick = { keyboardOpen = !keyboardOpen }) {
                 Icon(Icons.Default.Keyboard, contentDescription = "キーボード")
             }
-            TextButton(onClick = onUnpair) { Text("ペアリング解除") }
+            // onUnpair: kept for signature compatibility; unpair now lives in SettingsScreen.
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Default.Settings, contentDescription = "設定")
+            }
         }
         Box(
             Modifier
@@ -136,7 +146,8 @@ fun TrackpadScreen(
                                         // A live scroll (new touch) overrides any decaying fling.
                                         stopInertia()
                                         val k = sensitivity / density.density
-                                        onSend(Message.Scr(a.dx * k, a.dy * k))
+                                        val s = if (scrollInvert) -1f else 1f
+                                        onSend(Message.Scr(a.dx * k * s, a.dy * k * s))
                                     }
                                     is TrackpadAction.ButtonDown -> {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -147,8 +158,9 @@ fun TrackpadScreen(
                                     }
                                     is TrackpadAction.Fling -> {
                                         val k = sensitivity / density.density
+                                        val s = if (scrollInvert) -1f else 1f
                                         inertiaJob?.cancel()
-                                        inertia.start(a.vx * k, a.vy * k)
+                                        inertia.start(a.vx * k * s, a.vy * k * s)
                                         inertiaJob = scope.launch {
                                             while (inertia.isActive) {
                                                 inertia.tick()?.let { onSend(Message.Scr(it.first, it.second)) }
@@ -164,6 +176,13 @@ fun TrackpadScreen(
                     }
                 },
         )
-        if (keyboardOpen) KeyboardPanel(onSend = onSend, modifier = Modifier.padding(bottom = 8.dp))
+        if (keyboardOpen) {
+            KeyboardPanel(
+                onSend = onSend,
+                modifier = Modifier.padding(bottom = 8.dp),
+                mode = textSendMode,
+                onModeChange = onTextSendModeChange,
+            )
+        }
     }
 }
