@@ -1,6 +1,7 @@
 package dev.eikichi.mactrackpad
 
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -9,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.ui.PairingScreen
 import dev.eikichi.mactrackpad.ui.TrackpadScreen
 
@@ -42,6 +44,7 @@ class MainActivity : ComponentActivity() {
                             onMove = vm.connection::move,
                             onSend = vm.connection::send,
                             onUnpair = vm::unpair,
+                            suppressTaps = vm.suppressTaps,
                         )
                     }
                 }
@@ -52,5 +55,27 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.autoConnect()
+    }
+
+    /** True only when paired and the socket is Connected — the only time we hijack volume keys. */
+    private fun canIntercept(): Boolean =
+        vm.pairing.value != null && vm.connection.state.value is ConnectionState.Connected
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val kc = event.keyCode
+        if ((kc == KeyEvent.KEYCODE_VOLUME_UP || kc == KeyEvent.KEYCODE_VOLUME_DOWN) && canIntercept()) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN ->
+                    if (vm.onVolumeKey(down = true, keyCode = kc, repeat = event.repeatCount)) return true
+                KeyEvent.ACTION_UP ->
+                    if (vm.onVolumeKey(down = false, keyCode = kc, repeat = event.repeatCount)) return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) vm.onVolumeFocusLost()
     }
 }

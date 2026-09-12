@@ -1,6 +1,7 @@
 package dev.eikichi.mactrackpad.gesture
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GestureInterpreterTest {
@@ -48,12 +49,14 @@ class GestureInterpreterTest {
     }
 
     @Test
-    fun secondPointerIsIgnoredInPhase1() {
+    fun secondPointerEscalatesToTwoFingerScroll() {
+        // Phase 1 ignored a second pointer entirely; Phase 2 escalates to two-finger mode
+        // and reports its centroid movement as a Scroll instead of a one-finger Move.
         val g = gi()
         g.onDown(0, 0f, 0f, 0)
         assertEquals(emptyList<TrackpadAction>(), g.onDown(1, 50f, 50f, 5))
-        assertEquals(emptyList<TrackpadAction>(), g.onMove(1, 60f, 50f, 10))
-        assertEquals(listOf(TrackpadAction.Move(1f, 0f)), g.onMove(0, 1f, 0f, 12))
+        assertEquals(listOf(TrackpadAction.Scroll(5f, 0f)), g.onMove(1, 60f, 50f, 10))
+        assertEquals(emptyList<TrackpadAction>(), g.onMove(0, 1f, 0f, 12).filterIsInstance<TrackpadAction.Move>())
     }
 
     @Test
@@ -62,5 +65,212 @@ class GestureInterpreterTest {
         g.onDown(0, 0f, 0f, 0)
         assertEquals(emptyList<TrackpadAction>(), g.onCancel())
         assertEquals(emptyList<TrackpadAction>(), g.onUp(0, 0f, 0f, 10))
+    }
+
+    @Test
+    fun twoFingerTapIsRightClick() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 140f, 100f, 10)
+        // both lift quickly, little movement
+        assertEquals(emptyList<TrackpadAction>(), g.onUp(0, 101f, 100f, 120))
+        assertEquals(listOf(TrackpadAction.Click("r", 1)), g.onUp(1, 141f, 100f, 130))
+    }
+
+    @Test
+    fun twoFingerDragScrollsByCentroidDelta() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)          // centroid (150,100)
+        // move both down by 10 → centroid (150,110)
+        val a1 = g.onMove(0, 100f, 110f, 20)
+        val a2 = g.onMove(1, 200f, 110f, 21) // after both moved, centroid delta accumulates to +10 in y
+        val scrolls = (a1 + a2).filterIsInstance<TrackpadAction.Scroll>()
+        assertEquals(10f, scrolls.sumOf { it.dy.toDouble() }.toFloat(), 0.001f)
+        assertEquals(0f, scrolls.sumOf { it.dx.toDouble() }.toFloat(), 0.001f)
+    }
+
+    @Test
+    fun secondFingerStopsEmittingMove() {
+        val g = gi()
+        g.onDown(0, 0f, 0f, 0)
+        g.onMove(0, 10f, 0f, 5)             // one-finger move allowed
+        g.onDown(1, 100f, 0f, 10)           // now two-finger
+        val a = g.onMove(0, 20f, 0f, 15)    // must not be a Move anymore
+        assertEquals(emptyList<TrackpadAction>(), a.filterIsInstance<TrackpadAction.Move>())
+    }
+
+    @Test
+    fun twoFingerMovedIsNotRightClick() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)
+        g.onMove(0, 100f, 140f, 20)
+        g.onMove(1, 200f, 140f, 21)
+        g.onUp(0, 100f, 140f, 40)
+        val a = g.onUp(1, 200f, 140f, 45)
+        assertEquals(emptyList<TrackpadAction>(), a.filterIsInstance<TrackpadAction.Click>())
+    }
+
+    @Test
+    fun threeFingerTapEmitsNothing() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 140f, 100f, 5)
+        g.onDown(2, 180f, 100f, 10)
+        g.onUp(2, 180f, 100f, 40)
+        g.onUp(1, 140f, 100f, 45)
+        assertEquals(emptyList<TrackpadAction>(), g.onUp(0, 100f, 100f, 50))
+    }
+
+    @Test
+    fun droppingToOneFingerDoesNotResumeMove() {
+        val g = gi()
+        g.onDown(0, 0f, 0f, 0)
+        g.onDown(1, 100f, 0f, 5)
+        g.onUp(1, 100f, 0f, 20)
+        val a = g.onMove(0, 40f, 0f, 30)
+        assertEquals(emptyList<TrackpadAction>(), a)
+    }
+
+    private fun giDrag() = GestureInterpreter(tapSlopPx = 10f) // doubleTapWindowMs default 300
+
+    @Test
+    fun doubleTapThenDragHoldsLeftButton() {
+        val g = giDrag()
+        // first tap
+        g.onDown(0, 50f, 50f, 0)
+        assertEquals(listOf(TrackpadAction.Click("l", 1)), g.onUp(0, 50f, 50f, 80))
+        // re-press within window, then move → button down + moves
+        g.onDown(0, 50f, 50f, 150)
+        val m1 = g.onMove(0, 60f, 50f, 170)
+        assertEquals(
+            listOf(TrackpadAction.ButtonDown("l"), TrackpadAction.Move(10f, 0f)),
+            m1
+        )
+        val m2 = g.onMove(0, 70f, 50f, 190)
+        assertEquals(listOf(TrackpadAction.Move(10f, 0f)), m2)
+        assertEquals(listOf(TrackpadAction.ButtonUp("l")), g.onUp(0, 70f, 50f, 300))
+    }
+
+    @Test
+    fun tapThenTapWithoutMoveDoesNotStartDrag() {
+        val g = giDrag()
+        g.onDown(0, 50f, 50f, 0)
+        g.onUp(0, 50f, 50f, 80)
+        g.onDown(0, 50f, 50f, 150)
+        // quick still lift again → a normal left click, no ButtonDown/Up
+        val a = g.onUp(0, 50f, 50f, 210)
+        assertEquals(listOf(TrackpadAction.Click("l", 1)), a)
+    }
+
+    @Test
+    fun dragCandidateExpiresAfterWindow() {
+        val g = giDrag()
+        g.onDown(0, 50f, 50f, 0)
+        g.onUp(0, 50f, 50f, 80)
+        // re-press well after the 300ms window → plain one-finger move, no ButtonDown
+        g.onDown(0, 50f, 50f, 500)
+        val a = g.onMove(0, 60f, 50f, 520)
+        assertEquals(listOf(TrackpadAction.Move(10f, 0f)), a)
+    }
+
+    @Test
+    fun twoFingerFlingEmitsFlingOnRelease() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 0)
+        g.onMove(0, 100f, 150f, 16)
+        g.onMove(1, 200f, 150f, 16)     // centroid moved +50 in y over 16ms → ~3125 px/s
+        g.onUp(0, 100f, 150f, 24)
+        val a = g.onUp(1, 200f, 150f, 24)
+        val fling = a.filterIsInstance<TrackpadAction.Fling>()
+        assertTrue(fling.isNotEmpty())
+        assertTrue(fling.first().vy > 0f)
+    }
+
+    @Test
+    fun slowTwoFingerReleaseHasNoFling() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 0)
+        // move very slowly then rest before lifting
+        g.onMove(0, 100f, 101f, 200)
+        g.onMove(1, 200f, 101f, 200)
+        g.onUp(0, 100f, 101f, 600)
+        val a = g.onUp(1, 200f, 101f, 600)
+        assertEquals(emptyList<TrackpadAction>(), a.filterIsInstance<TrackpadAction.Fling>())
+    }
+
+    @Test
+    fun suppressTapsSilencesLeftClickButKeepsMove() {
+        val g = gi()
+        g.suppressTaps = true
+        g.onDown(0, 100f, 100f, 0)
+        assertEquals(listOf(TrackpadAction.Move(3f, 1f)), g.onMove(0, 103f, 101f, 50))
+        // quick still lift would normally be a left Click; suppressed here.
+        assertEquals(emptyList<TrackpadAction>(), g.onUp(0, 103f, 101f, 120))
+    }
+
+    @Test
+    fun suppressTapsSilencesRightClickButKeepsScroll() {
+        val g = gi()
+        g.suppressTaps = true
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)                 // centroid (150,100)
+        val a1 = g.onMove(0, 100f, 110f, 20)
+        val a2 = g.onMove(1, 200f, 110f, 21)
+        val scrolls = (a1 + a2).filterIsInstance<TrackpadAction.Scroll>()
+        assertEquals(10f, scrolls.sumOf { it.dy.toDouble() }.toFloat(), 0.001f)
+        // Reset to a fresh quick two-finger tap: right Click must be suppressed.
+        val g2 = gi()
+        g2.suppressTaps = true
+        g2.onDown(0, 100f, 100f, 0)
+        g2.onDown(1, 140f, 100f, 10)
+        g2.onUp(0, 101f, 100f, 120)
+        assertEquals(emptyList<TrackpadAction>(), g2.onUp(1, 141f, 100f, 130))
+    }
+
+    @Test
+    fun batchedSameTimestampFastFlickStillEmitsFling() {
+        // Real two-finger onMove events for both pointers usually arrive under one shared
+        // MotionEvent timestamp. Velocity must be sampled from the FULL centroid once per
+        // distinct timestamp, not from whichever pointer's onMove call happens first (which
+        // would see only half the true displacement and could wrongly suppress the Fling).
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 0)
+        g.onMove(0, 100f, 130f, 16) // both pointers move +30y, batched at t=16
+        g.onMove(1, 200f, 130f, 16)
+        g.onMove(0, 100f, 160f, 32) // both pointers move +30y again, batched at t=32
+        g.onMove(1, 200f, 160f, 32)
+        g.onUp(0, 100f, 160f, 40)
+        val a = g.onUp(1, 200f, 160f, 40)
+        val fling = a.filterIsInstance<TrackpadAction.Fling>()
+        assertTrue(fling.isNotEmpty())
+        assertTrue(fling.first().vy > 0f)
+        assertTrue(fling.first().vy >= GestureInterpreter.MIN_FLING_PX_PER_S)
+    }
+
+    @Test
+    fun secondFingerDuringDragReleasesLeftButton() {
+        val g = giDrag() // GestureInterpreter(tapSlopPx = 10f)
+        g.onDown(0, 50f, 50f, 0)
+        g.onUp(0, 50f, 50f, 80)          // tap → Click("l")
+        g.onDown(0, 50f, 50f, 150)       // re-press within window
+        g.onMove(0, 70f, 50f, 170)       // → ButtonDown("l"), Move
+        val a = g.onDown(1, 200f, 50f, 190) // second finger escalates
+        assertEquals(listOf(TrackpadAction.ButtonUp("l")), a)
+        // and a later one-finger move must NOT be a drag/Move resume (escalation latch)
+    }
+
+    @Test
+    fun onCancelReleasesHeldDrag() {
+        val g = giDrag()
+        g.onDown(0, 50f, 50f, 0)
+        g.onUp(0, 50f, 50f, 80)
+        g.onDown(0, 50f, 50f, 150)
+        g.onMove(0, 70f, 50f, 170)       // dragging
+        assertEquals(listOf(TrackpadAction.ButtonUp("l")), g.onCancel())
     }
 }

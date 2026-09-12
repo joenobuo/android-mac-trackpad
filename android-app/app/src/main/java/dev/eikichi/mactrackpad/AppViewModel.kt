@@ -2,10 +2,16 @@ package dev.eikichi.mactrackpad
 
 import android.app.Application
 import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.eikichi.mactrackpad.gesture.VolumeAction
+import dev.eikichi.mactrackpad.gesture.VolumeButtonMapper
 import dev.eikichi.mactrackpad.net.ConnectionManager
 import dev.eikichi.mactrackpad.net.ConnectionState
+import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.net.Discovery
 import dev.eikichi.mactrackpad.net.Pairing
 import dev.eikichi.mactrackpad.net.PairingRepository
@@ -22,7 +28,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val connection = ConnectionManager(viewModelScope, repo, "${Build.MANUFACTURER} ${Build.MODEL}")
     val pairing = repo.pairing.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    val volumeMapper = VolumeButtonMapper()
+
+    /** True while a volume button is held; disables finger taps so a drag/select can start. */
+    var suppressTaps by mutableStateOf(false)
+        private set
+
     private var autoConnectJob: Job? = null
+
+    private fun send(actions: List<VolumeAction>) {
+        for (a in actions) when (a) {
+            is VolumeAction.Button -> connection.send(Message.Btn(a.button, if (a.down) "d" else "u"))
+        }
+    }
+
+    /**
+     * Feed a hardware volume KeyEvent from the Activity. Sends the mapped button actions over the
+     * connection, updates [suppressTaps], and returns whether the event was consumed (so the
+     * Activity can swallow it to stop the system volume from changing).
+     */
+    fun onVolumeKey(down: Boolean, keyCode: Int, repeat: Int): Boolean {
+        val (consumed, actions) = if (down) volumeMapper.onKeyDown(keyCode, repeat)
+        else volumeMapper.onKeyUp(keyCode)
+        send(actions)
+        suppressTaps = volumeMapper.isAnyDown
+        return consumed
+    }
+
+    /** Window lost focus: release any held volume buttons and re-enable taps. */
+    fun onVolumeFocusLost() {
+        send(volumeMapper.onFocusLost())
+        suppressTaps = false
+    }
 
     /**
      * Reconnect to the saved Mac. [pairing] starts at null because DataStore is read
