@@ -37,4 +37,12 @@ class UdpCodecTest {
         val padded = pong + ByteArray(8)
         assertTrue(UdpCodec.isPong(padded, pong.size))
     }
+
+    @Test
+    fun scrDecodesAsScrAndCarriesSid() {
+        val bytes = UdpCodec.scr("abc", -2f, 7.5f)
+        assertEquals(Message.Scr(-2f, 7.5f), Wire.decode(String(bytes)))
+        val obj = Wire.json.parseToJsonElement(String(bytes)) as JsonObject
+        assertEquals(JsonPrimitive("abc"), obj["sid"])
+    }
 }

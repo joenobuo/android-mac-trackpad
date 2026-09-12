@@ -22,6 +22,8 @@ object UdpCodec {
 
     fun mv(sid: String, dx: Float, dy: Float): ByteArray = withSid(Message.Mv(dx, dy), sid)
 
+    fun scr(sid: String, dx: Float, dy: Float): ByteArray = withSid(Message.Scr(dx, dy), sid)
+
     fun isPong(data: ByteArray, len: Int): Boolean =
         runCatching {
             Wire.json.parseToJsonElement(String(data, 0, len)).jsonObject["t"]?.jsonPrimitive?.content == "pong"

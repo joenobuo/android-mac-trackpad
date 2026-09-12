@@ -33,7 +33,9 @@ Mac は 47800/udp でも待ち受ける。`ready.udpSid` を受け取った Andr
 |---|---|---|---|
 | A→M | ping | sid | 疎通確認。Mac は送信元へ UDP で `{"t":"pong"}` を返す |
 | A→M | mv | sid | カーソル相対移動。WebSocket の `mv` と同じ意味 |
+| A→M | scr | sid | スクロール。WebSocket の `scr` と同じ意味 |
 
-- `sid` が認証済みセッションのものでないデータグラムは黙って破棄する。`mv`/`ping` 以外も破棄する
-- UDP は到達保証が無いので Android は接続ごとに `ping`→`pong`（1 秒）で疎通を確認し、通った場合のみ `mv` を UDP で送る。`pong` が無ければ従来どおり WebSocket で送る
+- `sid` が認証済みセッションのものでないデータグラムは黙って破棄する。`mv`/`scr`/`ping` 以外も破棄する
+- UDP は到達保証が無いので Android は `mv` と `scr` を UDP で送る。以後 2 秒ごとに `ping` を送り、3 回連続で `pong` が無ければ WebSocket に戻し、5 秒ごとの `ping` で復活を検知する
 - `udpSid` はセッション close で無効になる。再接続すると新しい `udpSid` が配られる
+- `scr` over UDP は本バージョン以降の Mac が前提。古い Mac は `ping` に応答しつつ `scr` を破棄するため、片側だけ更新するとスクロールだけが無反応になる。両側を同時に更新すること

@@ -69,7 +69,7 @@ final class Server: @unchecked Sendable {
             l.start(queue: .global(qos: .userInteractive))
             listener = l
 
-            // UDP fast path for `mv`: datagrams are authenticated by udpSid and injected in order
+            // UDP fast path for `mv`/`scr`: datagrams are authenticated by udpSid and injected in order
             // through a single MainActor consumer so they never interleave out of sequence.
             let injector = self.injector
             let stream = udpPipe.stream
