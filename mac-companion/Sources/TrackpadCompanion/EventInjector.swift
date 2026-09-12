@@ -12,6 +12,7 @@ final class EventInjector {
     /// it per `mv` drops motion; we advance our own copy instead and re-seed it whenever a gesture
     /// boundary makes a physical mouse move plausible.
     private var position: CGPoint?
+    private var zoom = ZoomStepper()
 
     init(accelerationEnabled: Bool, textMode: TextInjectionMode) {
         math = PointerMath(accelerationEnabled: accelerationEnabled)
@@ -67,6 +68,11 @@ final class EventInjector {
             } else {
                 NSLog("EventInjector: unresolvable key %@ mod %@", k, mod.joined(separator: ","))
             }
+        case let .zoom(s):
+            let n = zoom.feed(scale: s, at: Date().timeIntervalSinceReferenceDate)
+            for _ in 0..<abs(n) {
+                text.press(KeyStroke(keyCode: n > 0 ? 24 : 27, flags: .maskCommand))   // ⌘= / ⌘-
+            }
         case .wakeDisplay:
             position = nil
             DisplayWaker.wake()
@@ -116,7 +122,7 @@ final class EventInjector {
                 ev.post(tap: .cghidEventTap)
             }
         default:
-            break // zoom arrives in a later phase
+            break // nothing else reaches here
         }
     }
 
