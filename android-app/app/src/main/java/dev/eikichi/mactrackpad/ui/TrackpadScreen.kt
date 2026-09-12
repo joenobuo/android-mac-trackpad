@@ -50,7 +50,6 @@ fun TrackpadScreen(
     sensitivity: Float,
     onMove: (dx: Float, dy: Float) -> Unit,
     onSend: (Message) -> Unit,
-    onUnpair: () -> Unit,
     suppressTaps: Boolean = false,
     wakeState: WakeState = WakeState.Idle,
     onWake: () -> Unit = {},
@@ -98,7 +97,6 @@ fun TrackpadScreen(
             IconButton(onClick = { keyboardOpen = !keyboardOpen }) {
                 Icon(Icons.Default.Keyboard, contentDescription = "キーボード")
             }
-            // onUnpair: kept for signature compatibility; unpair now lives in SettingsScreen.
             IconButton(onClick = onOpenSettings) {
                 Icon(Icons.Default.Settings, contentDescription = "設定")
             }

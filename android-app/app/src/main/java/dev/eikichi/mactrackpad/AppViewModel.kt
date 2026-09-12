@@ -58,7 +58,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { settingsRepo.update(transform) }
     }
 
-    fun onForeground() = connection.kick()
+    /** Kick the connection on foreground, unless autoConnect() already has a fresh attempt in flight. */
+    fun onForeground() {
+        if (autoConnectJob?.isActive == true) return
+        connection.kick()
+    }
 
     val wakeState: StateFlow<WakeState> = WakeRunner.state
 

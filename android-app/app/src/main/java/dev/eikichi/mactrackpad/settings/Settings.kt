@@ -35,22 +35,25 @@ class SettingsRepository(private val context: Context) {
         val textSendMode = stringPreferencesKey("textSendMode")
     }
 
-    val settings: Flow<Settings> = context.settingsStore.data.map { p ->
-        Settings(
-            sensitivity = (p[K.sensitivity] ?: 1.0f).coerceIn(Settings.SENSITIVITY_MIN, Settings.SENSITIVITY_MAX),
-            scrollInvert = p[K.scrollInvert] ?: false,
-            tapToClick = p[K.tapToClick] ?: true,
-            volumeSwap = p[K.volumeSwap] ?: false,
-            textSendMode = p[K.textSendMode] ?: "LIVE",
+    /** Reads all persisted keys, applying [Settings]'s defaults and coercing untrusted values. */
+    private fun Preferences.toSettings(): Settings {
+        val defaults = Settings()
+        val rawMode = this[K.textSendMode] ?: defaults.textSendMode
+        return Settings(
+            sensitivity = (this[K.sensitivity] ?: defaults.sensitivity)
+                .coerceIn(Settings.SENSITIVITY_MIN, Settings.SENSITIVITY_MAX),
+            scrollInvert = this[K.scrollInvert] ?: defaults.scrollInvert,
+            tapToClick = this[K.tapToClick] ?: defaults.tapToClick,
+            volumeSwap = this[K.volumeSwap] ?: defaults.volumeSwap,
+            textSendMode = if (rawMode == "LIVE" || rawMode == "BATCH") rawMode else "LIVE",
         )
     }
 
+    val settings: Flow<Settings> = context.settingsStore.data.map { it.toSettings() }
+
     suspend fun update(transform: (Settings) -> Settings) {
         context.settingsStore.edit { p ->
-            val cur = Settings(
-                p[K.sensitivity] ?: 1.0f, p[K.scrollInvert] ?: false, p[K.tapToClick] ?: true,
-                p[K.volumeSwap] ?: false, p[K.textSendMode] ?: "LIVE",
-            )
+            val cur = p.toSettings()
             val s = transform(cur)
             p[K.sensitivity] = s.sensitivity.coerceIn(Settings.SENSITIVITY_MIN, Settings.SENSITIVITY_MAX)
             p[K.scrollInvert] = s.scrollInvert

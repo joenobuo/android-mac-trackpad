@@ -36,7 +36,10 @@ class MainActivity : ComponentActivity() {
                     val wakeState by vm.wakeState.collectAsStateWithLifecycle()
                     val settings by vm.settings.collectAsStateWithLifecycle()
                     var showSettings by rememberSaveable { mutableStateOf(false) }
-                    LaunchedEffect(showSettings) { vm.settingsOpen = showSettings }
+                    LaunchedEffect(showSettings) {
+                        vm.settingsOpen = showSettings
+                        if (showSettings) vm.onVolumeFocusLost()
+                    }
                     BackHandler(enabled = showSettings) { showSettings = false }
                     val p = pairing
                     when {
@@ -61,13 +64,12 @@ class MainActivity : ComponentActivity() {
                             sensitivity = settings.sensitivity,
                             onMove = vm.connection::move,
                             onSend = vm.connection::send,
-                            onUnpair = vm::unpair,
                             suppressTaps = vm.suppressTaps,
                             wakeState = wakeState,
                             onWake = vm::wake,
                             scrollInvert = settings.scrollInvert,
                             tapToClick = settings.tapToClick,
-                            textSendMode = SendMode.valueOf(settings.textSendMode),
+                            textSendMode = runCatching { SendMode.valueOf(settings.textSendMode) }.getOrDefault(SendMode.LIVE),
                             onTextSendModeChange = { m -> vm.updateSettings { it.copy(textSendMode = m.name) } },
                             onOpenSettings = { showSettings = true },
                         )
