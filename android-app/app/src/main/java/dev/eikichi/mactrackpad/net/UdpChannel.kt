@@ -31,9 +31,10 @@ class UdpChannel(host: String, private val port: Int, private val sid: String) :
     }
 
     fun sendMv(dx: Float, dy: Float) {
-        val b = UdpCodec.mv(sid, dx, dy)
-        runCatching { socket.send(DatagramPacket(b, b.size, addr, port)) }
-            .onFailure { Log.w(TAG, "send failed: ${it.message}") }
+        runCatching {
+            val b = UdpCodec.mv(sid, dx, dy)
+            socket.send(DatagramPacket(b, b.size, addr, port))
+        }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
     }
 
     override fun close() { runCatching { socket.close() } }

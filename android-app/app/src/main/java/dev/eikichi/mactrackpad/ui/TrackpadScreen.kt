@@ -62,7 +62,12 @@ fun TrackpadScreen(
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val interpreter = remember { GestureInterpreter(tapSlopPx = with(density) { 10.dp.toPx() }) }
+    val interpreter = remember {
+        GestureInterpreter(
+            tapSlopPx = with(density) { 10.dp.toPx() },
+            pinchThresholdPx = with(density) { 40.dp.toPx() },
+        )
+    }
     // Reflect the external suppressTaps state into the interpreter on every recomposition.
     interpreter.suppressTaps = suppressTaps
     interpreter.tapToClick = tapToClick

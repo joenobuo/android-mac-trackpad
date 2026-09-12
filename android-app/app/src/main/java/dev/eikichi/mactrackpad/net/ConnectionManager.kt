@@ -224,12 +224,13 @@ class ConnectionManager(
             udpJob = scope.launch(conn) {
                 var ch: UdpChannel? = null
                 try {
-                    ch = withContext(Dispatchers.IO + NonCancellable) {
-                        runCatching { UdpChannel(host, port, sid) }.getOrNull()
-                    } ?: return@launch
-                    val ok = ch.probe(1000)
+                    withContext(Dispatchers.IO + NonCancellable) {
+                        ch = runCatching { UdpChannel(host, port, sid) }.getOrNull()
+                    }
+                    val channel = ch ?: return@launch
+                    val ok = channel.probe(1000)
                     if (ok && udp == null && _state.value is ConnectionState.Connected && udpSid == sid && udpEnabled) {
-                        udp = ch
+                        udp = channel
                         ch = null            // adopted: don't close in finally
                         _udpActive.value = true
                     }
