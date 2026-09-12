@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -221,12 +222,20 @@ class ConnectionManager(
         val (host, port, _) = target ?: return
         if (udpEnabled && sid != null) {
             udpJob = scope.launch(conn) {
-                val ch = withContext(Dispatchers.IO) { runCatching { UdpChannel(host, port, sid) }.getOrNull() }
-                    ?: return@launch
-                val ok = ch.probe(1000)
-                if (udp == null && _state.value is ConnectionState.Connected && udpSid == sid && udpEnabled) {
-                    if (ok) { udp = ch; _udpActive.value = true } else ch.close()
-                } else ch.close()
+                var ch: UdpChannel? = null
+                try {
+                    ch = withContext(Dispatchers.IO + NonCancellable) {
+                        runCatching { UdpChannel(host, port, sid) }.getOrNull()
+                    } ?: return@launch
+                    val ok = ch.probe(1000)
+                    if (ok && udp == null && _state.value is ConnectionState.Connected && udpSid == sid && udpEnabled) {
+                        udp = ch
+                        ch = null            // adopted: don't close in finally
+                        _udpActive.value = true
+                    }
+                } finally {
+                    ch?.close()              // not adopted (probe failed, state changed, or cancelled at any point)
+                }
             }
         }
     }
