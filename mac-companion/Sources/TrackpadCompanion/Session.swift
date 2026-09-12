@@ -10,11 +10,15 @@ actor Session {
     private let injector: EventInjector
     private let state: AppState
     private let onClose: @Sendable (String) -> Void
+    /// Whether another live session is still authenticated; consulted on close so this session's
+    /// teardown never clobbers the shared UI/injector state that a still-live session owns.
+    private let hasOtherAuthenticated: @Sendable (String) async -> Bool
     private var pingTask: Task<Void, Never>?
     private var missedPongs = 0
     private var closed = false
 
-    /// Ownership of the shared UI/injector state, so one session's close never clobbers another's.
+    /// Ownership of the shared UI/injector state: `close()` only clears it when this session was
+    /// the one that published it and no other session is still authenticated (see `hasOtherAuthenticated`).
     private var publishedPin = false
     private var publishedName = false
     private var authenticated = false
@@ -27,12 +31,14 @@ actor Session {
     private var cancelWhenDrained = false
 
     init(connection: NWConnection, store: PairingStore, injector: EventInjector, state: AppState,
-         hostName: String, macAddr: String, onClose: @escaping @Sendable (String) -> Void) {
+         hostName: String, macAddr: String, onClose: @escaping @Sendable (String) -> Void,
+         hasOtherAuthenticated: @escaping @Sendable (String) async -> Bool = { _ in false }) {
         self.connection = connection
         self.store = store
         self.injector = injector
         self.state = state
         self.onClose = onClose
+        self.hasOtherAuthenticated = hasOtherAuthenticated
         self.machine = SessionStateMachine(hostName: hostName, macAddr: macAddr)
     }
 
@@ -174,6 +180,9 @@ actor Session {
         onClose(id)
         Task {
             await store.cancelPairing(sessionId: id)
+            // If another session is still authenticated, it owns the shared UI/injector state
+            // now — leave it alone rather than clobbering it.
+            if wasAuthenticated, await hasOtherAuthenticated(id) { return }
             if wasAuthenticated { await injector.releaseAll() }
             guard hadPin || hadName else { return }
             await MainActor.run {

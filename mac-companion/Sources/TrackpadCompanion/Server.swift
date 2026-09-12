@@ -51,7 +51,10 @@ final class Server: @unchecked Sendable {
                 guard let self else { return }
                 let session = Session(connection: conn, store: self.store, injector: self.injector,
                                       state: self.state, hostName: self.hostName, macAddr: self.macAddr,
-                                      onClose: { [weak self] id in self?.remove(id: id) })
+                                      onClose: { [weak self] id in self?.remove(id: id) },
+                                      hasOtherAuthenticated: { [weak self] id in
+                                          ((await self?.otherAuthenticatedSessions(excluding: id)) ?? 0) > 0
+                                      })
                 self.lock.withLock { self.sessions[session.id] = session }
                 Task { await session.start() }
             }
@@ -68,6 +71,17 @@ final class Server: @unchecked Sendable {
         for session in snapshot {
             if await session.authDeviceId == deviceId { await session.revoke() }
         }
+    }
+
+    /// Count of live sessions (other than `id`) that are authenticated, so a closing session
+    /// can tell whether it still owns the shared UI/injector state.
+    func otherAuthenticatedSessions(excluding id: String) async -> Int {
+        let snapshot = lock.withLock { Array(sessions.values) }
+        var count = 0
+        for session in snapshot where session.id != id {
+            if await session.authDeviceId != nil { count += 1 }
+        }
+        return count
     }
 
     /// Called by a `Session` when it closes, so finished sessions do not accumulate.
