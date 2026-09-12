@@ -19,6 +19,7 @@ data class Settings(
     val tapToClick: Boolean = true,
     val volumeSwap: Boolean = false,
     val textSendMode: String = "LIVE",
+    val udpMove: Boolean = true,
 ) {
     companion object {
         const val SENSITIVITY_MIN = 0.5f
@@ -33,6 +34,7 @@ class SettingsRepository(private val context: Context) {
         val tapToClick = booleanPreferencesKey("tapToClick")
         val volumeSwap = booleanPreferencesKey("volumeSwap")
         val textSendMode = stringPreferencesKey("textSendMode")
+        val udpMove = booleanPreferencesKey("udpMove")
     }
 
     /** Reads all persisted keys, applying [Settings]'s defaults and coercing untrusted values. */
@@ -46,6 +48,7 @@ class SettingsRepository(private val context: Context) {
             tapToClick = this[K.tapToClick] ?: defaults.tapToClick,
             volumeSwap = this[K.volumeSwap] ?: defaults.volumeSwap,
             textSendMode = if (rawMode == "LIVE" || rawMode == "BATCH") rawMode else "LIVE",
+            udpMove = this[K.udpMove] ?: defaults.udpMove,
         )
     }
 
@@ -60,6 +63,7 @@ class SettingsRepository(private val context: Context) {
             p[K.tapToClick] = s.tapToClick
             p[K.volumeSwap] = s.volumeSwap
             p[K.textSendMode] = s.textSendMode
+            p[K.udpMove] = s.udpMove
         }
     }
 }

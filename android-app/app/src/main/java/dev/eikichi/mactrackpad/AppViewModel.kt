@@ -24,8 +24,10 @@ import dev.eikichi.mactrackpad.wake.WakeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -65,6 +67,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val wakeState: StateFlow<WakeState> = WakeRunner.state
+    val udpActive: StateFlow<Boolean> = connection.udpActive
 
     /** Wake the paired Mac; on success reconnect immediately instead of waiting for backoff. */
     fun wake() {
@@ -124,6 +127,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 volumeMapper.upButton = if (it.volumeSwap) "r" else "l"
                 volumeMapper.downButton = if (it.volumeSwap) "l" else "r"
             }
+        }
+        viewModelScope.launch {
+            settings.map { it.udpMove }.distinctUntilChanged().collect { connection.setUdpEnabled(it) }
         }
         viewModelScope.launch {
             WakeRunner.state.collect {

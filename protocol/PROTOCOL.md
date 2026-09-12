@@ -11,7 +11,7 @@ A = Android, M = Mac。
 | M→A | pairPin | — | Mac 画面に PIN 表示中 |
 | A→M | pair | pin:string | 6 桁 PIN |
 | M→A | paired | token:string, macAddr:string, hostName:string | 永続化する |
-| M→A | ready | hostName:string | 認証済み |
+| M→A | ready | hostName:string, udpSid?:string | 認証済み。udpSid があれば UDP チャネルが使える |
 | M→A | err | code:string, msg:string | badVersion / badToken / badPin / pinExpired / busy / protocol |
 | A→M | mv | dx:number, dy:number | 相対移動 (dp) |
 | A→M | btn | b:"l"\|"r", s:"d"\|"u" | 押下/解放 |
@@ -24,3 +24,16 @@ A = Android, M = Mac。
 | 両方 | ping / pong | — | 5 秒間隔、2 回欠落で切断 |
 
 `err` の後、`badPin` 以外はサーバが接続を閉じる。
+
+## UDP チャネル（省略可、v1 互換拡張）
+
+Mac は 47800/udp でも待ち受ける。`ready.udpSid` を受け取った Android は、同じ JSON オブジェクトに `sid: string` を加えたデータグラムを送れる。
+
+| 方向 | t | 追加フィールド | 説明 |
+|---|---|---|---|
+| A→M | ping | sid | 疎通確認。Mac は送信元へ UDP で `{"t":"pong"}` を返す |
+| A→M | mv | sid | カーソル相対移動。WebSocket の `mv` と同じ意味 |
+
+- `sid` が認証済みセッションのものでないデータグラムは黙って破棄する。`mv`/`ping` 以外も破棄する
+- UDP は到達保証が無いので Android は接続ごとに `ping`→`pong`（1 秒）で疎通を確認し、通った場合のみ `mv` を UDP で送る。`pong` が無ければ従来どおり WebSocket で送る
+- `udpSid` はセッション close で無効になる。再接続すると新しい `udpSid` が配られる

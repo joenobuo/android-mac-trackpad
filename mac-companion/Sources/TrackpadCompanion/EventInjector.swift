@@ -12,6 +12,7 @@ final class EventInjector {
     /// it per `mv` drops motion; we advance our own copy instead and re-seed it whenever a gesture
     /// boundary makes a physical mouse move plausible.
     private var position: CGPoint?
+    private var zoom = ZoomStepper()
 
     init(accelerationEnabled: Bool, textMode: TextInjectionMode) {
         math = PointerMath(accelerationEnabled: accelerationEnabled)
@@ -67,6 +68,23 @@ final class EventInjector {
             } else {
                 NSLog("EventInjector: unresolvable key %@ mod %@", k, mod.joined(separator: ","))
             }
+        case let .zoom(s):
+            let n = zoom.feed(scale: s, at: Date().timeIntervalSinceReferenceDate)
+            guard n != 0 else { break }
+            // Menus define Zoom In as ⌘+ (Shift+= on US layouts); some apps only match the exact
+            // equivalent, so send ⌘⇧= rather than bare ⌘=. Resolve the actual key codes from the
+            // active keyboard layout (falling back to ANSI 24/27) so non-US layouts still work.
+            let stroke: KeyStroke
+            if n > 0 {
+                let (code, shift) = TextInjector.keyCode(for: "+") ?? (24, true)
+                stroke = KeyStroke(keyCode: code, flags: shift ? [.maskCommand, .maskShift] : .maskCommand)
+            } else {
+                let (code, shift) = TextInjector.keyCode(for: "-") ?? (27, false)
+                stroke = KeyStroke(keyCode: code, flags: shift ? [.maskCommand, .maskShift] : .maskCommand)
+            }
+            for _ in 0..<abs(n) {
+                text.press(stroke)
+            }
         case .wakeDisplay:
             position = nil
             DisplayWaker.wake()
@@ -116,7 +134,7 @@ final class EventInjector {
                 ev.post(tap: .cghidEventTap)
             }
         default:
-            break // zoom arrives in a later phase
+            break // nothing else reaches here
         }
     }
 

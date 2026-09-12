@@ -4,7 +4,7 @@ import XCTest
 final class MessageTests: XCTestCase {
     func testDecodesEveryFixtureAndRoundTrips() throws {
         let names = try Fixtures.allNames()
-        XCTAssertEqual(names.count, 17)
+        XCTAssertEqual(names.count, 18)
         for name in names {
             let data = try Fixtures.load(name)
             let msg = try Message.decode(data)
@@ -33,5 +33,18 @@ final class MessageTests: XCTestCase {
 
     func testUnknownTypeThrows() {
         XCTAssertThrowsError(try Message.decode(Data(#"{"t":"nope"}"#.utf8)))
+    }
+
+    func testReadyCarriesOptionalUdpSid() throws {
+        XCTAssertEqual(try Message.decode(try Fixtures.load("ready")),
+                       .ready(hostName: "Mac Studio", udpSid: "0123456789abcdef0123456789abcdef"))
+        let bare = try Message.decode(Data(#"{"t":"ready","hostName":"X"}"#.utf8))
+        XCTAssertEqual(bare, .ready(hostName: "X", udpSid: nil))
+        let obj = try JSONSerialization.jsonObject(with: try bare.encode()) as? [String: Any]
+        XCTAssertNil(obj?["udpSid"])
+    }
+
+    func testUdpMvFixtureDecodesIgnoringSid() throws {
+        XCTAssertEqual(try Message.decode(try Fixtures.load("udp_mv")), .mv(dx: 1.5, dy: -0.5))
     }
 }

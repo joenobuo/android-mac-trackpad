@@ -4,6 +4,7 @@ import TrackpadCore
 
 actor Session {
     let id = UUID().uuidString
+    let udpSid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     private let connection: NWConnection
     private var machine: SessionStateMachine
     private let store: PairingStore
@@ -13,6 +14,9 @@ actor Session {
     /// Whether another live session is still authenticated; consulted on close so this session's
     /// teardown never clobbers the shared UI/injector state that a still-live session owns.
     private let hasOtherAuthenticated: @Sendable (String) async -> Bool
+    /// Notified once this session authenticates, so the server can register `udpSid` for the
+    /// UDP fast path (sessionId, udpSid).
+    private let onAuthenticated: @Sendable (String, String) -> Void
     private var pingTask: Task<Void, Never>?
     private var missedPongs = 0
     private var closed = false
@@ -32,14 +36,16 @@ actor Session {
 
     init(connection: NWConnection, store: PairingStore, injector: EventInjector, state: AppState,
          hostName: String, macAddr: String, onClose: @escaping @Sendable (String) -> Void,
-         hasOtherAuthenticated: @escaping @Sendable (String) async -> Bool = { _ in false }) {
+         hasOtherAuthenticated: @escaping @Sendable (String) async -> Bool = { _ in false },
+         onAuthenticated: @escaping @Sendable (String, String) -> Void = { _, _ in }) {
         self.connection = connection
         self.store = store
         self.injector = injector
         self.state = state
         self.onClose = onClose
         self.hasOtherAuthenticated = hasOtherAuthenticated
-        self.machine = SessionStateMachine(hostName: hostName, macAddr: macAddr)
+        self.onAuthenticated = onAuthenticated
+        self.machine = SessionStateMachine(hostName: hostName, macAddr: macAddr, udpSid: udpSid)
     }
 
     func start() {
@@ -139,6 +145,7 @@ actor Session {
                 publishedName = true
                 authenticated = true
                 authDeviceId = deviceId
+                onAuthenticated(id, udpSid)
                 await MainActor.run { state.pin = nil; state.connectedDeviceName = name; state.status = "接続中" }
                 await state.refreshDevices()
                 await handle(.pinAccepted(token: token))
@@ -154,6 +161,7 @@ actor Session {
                 publishedName = true
                 authenticated = true
                 authDeviceId = deviceId
+                onAuthenticated(id, udpSid)
                 await MainActor.run { state.connectedDeviceName = name; state.status = "接続中" }
             }
             await handle(ok ? .authSucceeded : .authFailed)

@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
                     val services by vm.discovery.services.collectAsStateWithLifecycle()
                     val wakeState by vm.wakeState.collectAsStateWithLifecycle()
                     val settings by vm.settings.collectAsStateWithLifecycle()
+                    val udpActive by vm.udpActive.collectAsStateWithLifecycle()
                     var showSettings by rememberSaveable { mutableStateOf(false) }
                     LaunchedEffect(showSettings) {
                         vm.settingsOpen = showSettings
@@ -72,6 +73,7 @@ class MainActivity : ComponentActivity() {
                             textSendMode = runCatching { SendMode.valueOf(settings.textSendMode) }.getOrDefault(SendMode.LIVE),
                             onTextSendModeChange = { m -> vm.updateSettings { it.copy(textSendMode = m.name) } },
                             onOpenSettings = { showSettings = true },
+                            udpActive = udpActive,
                         )
                     }
                 }

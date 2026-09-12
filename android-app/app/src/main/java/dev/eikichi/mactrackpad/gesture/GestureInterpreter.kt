@@ -1,5 +1,6 @@
 package dev.eikichi.mactrackpad.gesture
 
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -10,6 +11,7 @@ sealed interface TrackpadAction {
     data class ButtonDown(val button: String) : TrackpadAction
     data class ButtonUp(val button: String) : TrackpadAction
     data class Fling(val vx: Float, val vy: Float) : TrackpadAction
+    data class Zoom(val scale: Float) : TrackpadAction
 }
 
 /**
@@ -27,6 +29,7 @@ class GestureInterpreter(
     val tapTimeoutMs: Long = 200,
     val tapSlopPx: Float,
     val doubleTapWindowMs: Long = 300,
+    val pinchThresholdPx: Float = 40f,
 ) {
     private data class P(var x: Float, var y: Float, val downTime: Long, val downX: Float, val downY: Float, var maxExcursion: Float)
 
@@ -75,6 +78,19 @@ class GestureInterpreter(
     private var pendingSampleTime = 0L
     private var havePending = false
 
+    // Pinch bookkeeping (two fingers). Engages once the inter-finger distance departs from its
+    // value at second-finger-down by pinchThresholdPx; from then on only Zoom is emitted.
+    private var pinching = false
+    private var pinchStartDist = 0f
+    private var pinchLastDist = 0f
+
+    private fun fingerDistance(): Float {
+        if (pointers.size < 2) return 0f
+        val it = pointers.values.iterator()
+        val a = it.next(); val b = it.next()
+        return hypot(a.x - b.x, a.y - b.y)
+    }
+
     private enum class Mode { IDLE, ONE, TWO, ENDED }
 
     companion object {
@@ -106,6 +122,9 @@ class GestureInterpreter(
                 dragCandidate = false
                 twoFingerTapPending = true
                 twoFingerTapQualifies = true
+                pinching = false
+                pinchStartDist = fingerDistance()
+                pinchLastDist = pinchStartDist
                 recomputeCentroid()
                 resetVelocitySampling(timeMs)
                 releaseDrag
@@ -141,6 +160,20 @@ class GestureInterpreter(
                 else listOf(TrackpadAction.Move(dxOne, dyOne))
             }
             Mode.TWO -> {
+                val d = fingerDistance()
+                if (!pinching && abs(d - pinchStartDist) >= pinchThresholdPx) {
+                    pinching = true
+                    pinchLastDist = d
+                    twoFingerTapPending = false
+                    recomputeCentroid()
+                    return emptyList()
+                }
+                if (pinching) {
+                    if (d == pinchLastDist || pinchLastDist == 0f) return emptyList()
+                    val s = d / pinchLastDist
+                    pinchLastDist = d
+                    return listOf(TrackpadAction.Zoom(s))
+                }
                 val (cx, cy) = centroid()
                 val sdx = cx - lastCentroidX
                 val sdy = cy - lastCentroidY
@@ -184,7 +217,7 @@ class GestureInterpreter(
         if ((wasMode == Mode.TWO || twoFingerFirstLiftJustHappened) && liftedCount == 1) {
             finalizePendingVelocitySample()
             val emittedRightClick = out.any { it is TrackpadAction.Click && it.button == "r" }
-            if (!emittedRightClick && hypot(lastScrollVx, lastScrollVy) >= MIN_FLING_PX_PER_S) {
+            if (!emittedRightClick && !pinching && hypot(lastScrollVx, lastScrollVy) >= MIN_FLING_PX_PER_S) {
                 out += TrackpadAction.Fling(lastScrollVx, lastScrollVy)
             }
         }
@@ -221,6 +254,9 @@ class GestureInterpreter(
         prevCentroidX = 0f; prevCentroidY = 0f; prevSampleTime = 0L
         pendingCentroidX = 0f; pendingCentroidY = 0f; pendingSampleTime = 0L
         havePending = false
+        pinching = false
+        pinchStartDist = 0f
+        pinchLastDist = 0f
     }
 
     /** (Re)anchors full-centroid velocity sampling at the current centroid/time, e.g. when

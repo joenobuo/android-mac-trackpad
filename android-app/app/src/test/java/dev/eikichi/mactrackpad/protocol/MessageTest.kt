@@ -12,7 +12,7 @@ class MessageTest {
     @Test
     fun everyFixtureDecodesAndRoundTrips() {
         val files = fixtures.listFiles { f -> f.name.endsWith(".json") }!!.sortedBy { it.name }
-        assertEquals(17, files.size)
+        assertEquals(18, files.size)
         for (f in files) {
             val msg = Wire.decode(f.readText())
             val again = Wire.decode(Wire.encode(msg))
@@ -40,5 +40,18 @@ class MessageTest {
     @Test
     fun objectsEncodeAsBareType() {
         assertEquals("""{"t":"ping"}""", Wire.encode(Message.Ping))
+    }
+
+    @Test
+    fun readyCarriesOptionalUdpSid() {
+        assertEquals(Message.Ready("Mac Studio", "0123456789abcdef0123456789abcdef"),
+            Wire.decode(File(fixtures, "ready.json").readText()))
+        assertEquals(Message.Ready("X"), Wire.decode("""{"t":"ready","hostName":"X"}"""))
+        assertEquals("""{"t":"ready","hostName":"X"}""", Wire.encode(Message.Ready("X")))
+    }
+
+    @Test
+    fun udpMvFixtureDecodesIgnoringSid() {
+        assertEquals(Message.Mv(1.5f, -0.5f), Wire.decode(File(fixtures, "udp_mv.json").readText()))
     }
 }

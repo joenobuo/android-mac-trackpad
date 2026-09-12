@@ -73,6 +73,7 @@ fun SettingsScreen(
             SettingSwitch("スクロール方向を反転", settings.scrollInvert) { v -> onUpdate { it.copy(scrollInvert = v) } }
             SettingSwitch("タップでクリック", settings.tapToClick) { v -> onUpdate { it.copy(tapToClick = v) } }
             SettingSwitch("音量ボタンの左右を入れ替え（UP=右 / DOWN=左）", settings.volumeSwap) { v -> onUpdate { it.copy(volumeSwap = v) } }
+            SettingSwitch("移動を UDP で送る（低遅延。通らない環境では自動で TCP）", settings.udpMove) { v -> onUpdate { it.copy(udpMove = v) } }
 
             HorizontalDivider()
             Text("テキスト送信", style = MaterialTheme.typography.titleMedium)

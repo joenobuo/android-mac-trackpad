@@ -8,6 +8,42 @@ class GestureInterpreterTest {
     private fun gi() = GestureInterpreter(tapTimeoutMs = 200, tapSlopPx = 10f)
 
     @Test
+    fun pinchOutEmitsZoomGreaterThanOne() {
+        val g = gi()   // pinchThresholdPx = 40
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)                 // d0 = 100
+        assertEquals(emptyList<TrackpadAction>(), g.onMove(1, 250f, 100f, 20))   // d = 150: crosses threshold, nothing yet
+        val a = g.onMove(1, 300f, 100f, 30)         // d = 200 → scale 200/150
+        assertEquals(1, a.size)
+        val z = a[0] as TrackpadAction.Zoom
+        assertEquals(200f / 150f, z.scale, 0.001f)
+        assertTrue(g.onMove(0, 100f, 100f, 40).isEmpty())   // no distance change → nothing
+    }
+
+    @Test
+    fun pinchSuppressesScrollAndRightClickAndFling() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)
+        g.onMove(1, 260f, 100f, 20)                 // pinch engaged
+        val a = g.onMove(0, 90f, 100f, 25)          // both fingers moved → only Zoom, never Scroll
+        assertTrue(a.all { it is TrackpadAction.Zoom })
+        val up1 = g.onUp(0, 90f, 100f, 60)
+        val up2 = g.onUp(1, 260f, 100f, 70)
+        assertTrue((up1 + up2).none { it is TrackpadAction.Click || it is TrackpadAction.Fling || it is TrackpadAction.Scroll })
+    }
+
+    @Test
+    fun smallDistanceChangeStaysScroll() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)
+        val a = g.onMove(1, 220f, 110f, 20)         // d = ~122, below 40px change → still scrolling
+        assertTrue(a.any { it is TrackpadAction.Scroll })
+        assertTrue(a.none { it is TrackpadAction.Zoom })
+    }
+
+    @Test
     fun dragEmitsRelativeMoves() {
         val g = gi()
         assertEquals(emptyList<TrackpadAction>(), g.onDown(0, 100f, 100f, 0))
