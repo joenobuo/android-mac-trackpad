@@ -1,6 +1,7 @@
 package dev.eikichi.mactrackpad.wake
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,7 +33,12 @@ object WakeRunner {
         _state.value = WakeState.Working(0)
         val app = context.applicationContext
         scope.launch {
-            val r = Waker(app).wake { ms -> _state.value = WakeState.Working((ms / 1000).toInt()) }
+            val r = runCatching {
+                Waker(app).wake { ms -> _state.value = WakeState.Working((ms / 1000).toInt()) }
+            }.getOrElse {
+                Log.w("Wake", "wake failed", it)
+                WakeResult.Failed(WakeController.FAIL_MESSAGE)
+            }
             _state.value = when (r) {
                 is WakeResult.Success -> WakeState.Success
                 is WakeResult.Failed -> WakeState.Failed(r.message)

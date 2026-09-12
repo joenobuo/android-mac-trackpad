@@ -48,7 +48,7 @@ class AndroidWakeOps(
         }.onFailure { Log.w(TAG, "magic send failed", it) }
     }
 
-    override suspend fun probe(host: String, port: Int, timeoutMs: Long): Boolean =
+    override suspend fun probe(host: String, port: Int, timeoutMs: Long): ProbeResult =
         probe.probe(host, port, pairing.token, timeoutMs)
 
     override suspend fun discoverHost(timeoutMs: Long): String? {
@@ -58,9 +58,15 @@ class AndroidWakeOps(
             withTimeoutOrNull(timeoutMs) {
                 d.services.first { list -> list.any { it.name == pairing.hostName } }
                     .first { it.name == pairing.hostName }.host
-            }
+            }?.let { ipv4LiteralOrNull(it) }
         } finally { d.stop() }
     }
+
+    /** [host] as an IPv4 dotted-quad literal, or null (e.g. an IPv6 literal like NSD can return). */
+    private fun ipv4LiteralOrNull(host: String): String? =
+        runCatching { InetAddress.getByName(host) }.getOrNull()
+            ?.takeIf { it is Inet4Address }
+            ?.hostAddress
 
     override suspend fun hostUpdated(host: String) { repo.updateHost(host, pairing.port) }
 }

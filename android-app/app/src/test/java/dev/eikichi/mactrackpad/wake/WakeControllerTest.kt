@@ -22,11 +22,11 @@ class WakeControllerTest {
         val hostUpdates = mutableListOf<String>()
         private var i = 0
         override suspend fun sendMagicPackets() { magicSends++ }
-        override suspend fun probe(host: String, port: Int, timeoutMs: Long): Boolean {
+        override suspend fun probe(host: String, port: Int, timeoutMs: Long): ProbeResult {
             probedHosts += host
             if (probeCostMs > 0) delay(probeCostMs)
             val a = probeAnswers[minOf(i, probeAnswers.lastIndex)]; i++
-            return a
+            return if (a) ProbeResult.Ready else ProbeResult.Failed
         }
         override suspend fun discoverHost(timeoutMs: Long): String? { discoverCalls++; return discovered }
         override suspend fun hostUpdated(host: String) { hostUpdates += host }
@@ -88,6 +88,26 @@ class WakeControllerTest {
         assertEquals(WakeResult.Success, r)
         assertEquals(1, ops.discoverCalls)
         assertTrue(ops.probedHosts.all { it == "10.0.0.5" })
+    }
+
+    @Test
+    fun fatalProbeAbortsImmediately() = runTest {
+        val fatalMessage = "ペアリングが無効です。ペアリングし直してください"
+        var discoverCalls = 0
+        var probeCalls = 0
+        val ops = object : WakeOps {
+            override suspend fun sendMagicPackets() {}
+            override suspend fun probe(host: String, port: Int, timeoutMs: Long): ProbeResult {
+                probeCalls++
+                return ProbeResult.Fatal(fatalMessage)
+            }
+            override suspend fun discoverHost(timeoutMs: Long): String? { discoverCalls++; return null }
+            override suspend fun hostUpdated(host: String) {}
+        }
+        val r = controller(ops).wake("10.0.0.5", 47800)
+        assertEquals(WakeResult.Failed(fatalMessage), r)
+        assertEquals(1, probeCalls)
+        assertEquals(0, discoverCalls)
     }
 
     @Test

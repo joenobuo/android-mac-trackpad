@@ -4,7 +4,7 @@ import kotlinx.coroutines.delay
 
 interface WakeOps {
     suspend fun sendMagicPackets()
-    suspend fun probe(host: String, port: Int, timeoutMs: Long): Boolean
+    suspend fun probe(host: String, port: Int, timeoutMs: Long): ProbeResult
     suspend fun discoverHost(timeoutMs: Long): String?
     suspend fun hostUpdated(host: String)
 }
@@ -12,6 +12,16 @@ interface WakeOps {
 sealed interface WakeResult {
     data object Success : WakeResult
     data class Failed(val message: String) : WakeResult
+}
+
+/** Outcome of one authenticated probe attempt. */
+sealed interface ProbeResult {
+    /** The Mac answered ready; the wake succeeded. */
+    data object Ready : ProbeResult
+    /** No answer, timeout, or connection failure — retryable. */
+    data object Failed : ProbeResult
+    /** An unrecoverable auth error (e.g. badToken/badVersion) — retrying will not help. */
+    data class Fatal(val message: String) : ProbeResult
 }
 
 /**
@@ -41,7 +51,11 @@ class WakeController(
         val start = clock()
         while (clock() - start < totalMs) {
             onProgress(clock() - start)
-            if (ops.probe(current, port, probeTimeoutMs)) return WakeResult.Success
+            when (val r = ops.probe(current, port, probeTimeoutMs)) {
+                is ProbeResult.Ready -> return WakeResult.Success
+                is ProbeResult.Fatal -> return WakeResult.Failed(r.message)
+                is ProbeResult.Failed -> {}
+            }
             failures++
             if (failures % discoverAfterFailures == 0) {
                 ops.discoverHost(discoverTimeoutMs)?.let { found ->
