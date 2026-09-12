@@ -273,4 +273,26 @@ class GestureInterpreterTest {
         g.onMove(0, 70f, 50f, 170)       // dragging
         assertEquals(listOf(TrackpadAction.ButtonUp("l")), g.onCancel())
     }
+
+    @Test
+    fun tapToClickOffSuppressesLeftClick() {
+        val g = gi().apply { tapToClick = false }
+        g.onDown(0, 100f, 100f, 0)
+        assertEquals(emptyList<TrackpadAction>(), g.onUp(0, 101f, 100f, 50))
+    }
+
+    @Test
+    fun tapToClickOffSuppressesRightClickButKeepsDragLock() {
+        val g = giDrag().apply { tapToClick = false }
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 140f, 100f, 10)
+        g.onUp(0, 100f, 100f, 60)
+        assertEquals(emptyList<TrackpadAction>(), g.onUp(1, 140f, 100f, 70).filterIsInstance<TrackpadAction.Click>())
+        // double tap + drag still starts a drag
+        g.onDown(0, 100f, 100f, 200)
+        g.onUp(0, 100f, 100f, 250)
+        g.onDown(0, 100f, 100f, 300)
+        val a = g.onMove(0, 130f, 100f, 350)
+        assertTrue(a.any { it is TrackpadAction.ButtonDown })
+    }
 }

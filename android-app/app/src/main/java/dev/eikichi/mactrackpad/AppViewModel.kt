@@ -11,10 +11,14 @@ import dev.eikichi.mactrackpad.gesture.VolumeAction
 import dev.eikichi.mactrackpad.gesture.VolumeButtonMapper
 import dev.eikichi.mactrackpad.net.ConnectionManager
 import dev.eikichi.mactrackpad.net.ConnectionState
+import dev.eikichi.mactrackpad.net.HostResolver
+import dev.eikichi.mactrackpad.net.NetworkMonitor
 import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.net.Discovery
 import dev.eikichi.mactrackpad.net.Pairing
 import dev.eikichi.mactrackpad.net.PairingRepository
+import dev.eikichi.mactrackpad.settings.Settings
+import dev.eikichi.mactrackpad.settings.SettingsRepository
 import dev.eikichi.mactrackpad.wake.WakeRunner
 import dev.eikichi.mactrackpad.wake.WakeState
 import kotlinx.coroutines.Job
@@ -28,8 +32,19 @@ import kotlinx.coroutines.launch
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val repo = PairingRepository(app)
     val discovery = Discovery(app)
-    val connection = ConnectionManager(viewModelScope, repo, "${Build.MANUFACTURER} ${Build.MODEL}")
+    val connection = ConnectionManager(
+        viewModelScope, repo, "${Build.MANUFACTURER} ${Build.MODEL}",
+        resolveHost = { name -> HostResolver(app).resolve(name, 3_000) },
+    )
     val pairing = repo.pairing.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val settingsRepo = SettingsRepository(app)
+    val settings: StateFlow<Settings> = settingsRepo.settings.stateIn(viewModelScope, SharingStarted.Eagerly, Settings())
+
+    /** Mirrors MainActivity's settings screen visibility so volume keys pass through there. */
+    var settingsOpen by mutableStateOf(false)
+
+    private val networkMonitor = NetworkMonitor(app) { up -> if (up) connection.kick() else connection.onNetworkLost() }
 
     val volumeMapper = VolumeButtonMapper()
 
@@ -38,6 +53,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private var autoConnectJob: Job? = null
+
+    fun updateSettings(transform: (Settings) -> Settings) {
+        viewModelScope.launch { settingsRepo.update(transform) }
+    }
+
+    /** Kick the connection on foreground, unless autoConnect() already has a fresh attempt in flight. */
+    fun onForeground() {
+        if (autoConnectJob?.isActive == true) return
+        connection.kick()
+    }
 
     val wakeState: StateFlow<WakeState> = WakeRunner.state
 
@@ -89,9 +114,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        networkMonitor.start()
         // A live connection makes any pending auto-connect wait obsolete.
         viewModelScope.launch {
             connection.state.collect { if (it is ConnectionState.Connected) autoConnectJob?.cancel() }
+        }
+        viewModelScope.launch {
+            settings.collect {
+                volumeMapper.upButton = if (it.volumeSwap) "r" else "l"
+                volumeMapper.downButton = if (it.volumeSwap) "l" else "r"
+            }
         }
         viewModelScope.launch {
             WakeRunner.state.collect {
@@ -112,5 +144,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
         discovery.stop()
         connection.shutdown()
+        networkMonitor.stop()
     }
 }

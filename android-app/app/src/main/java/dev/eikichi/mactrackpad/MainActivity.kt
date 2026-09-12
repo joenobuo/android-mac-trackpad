@@ -4,14 +4,21 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.ui.PairingScreen
+import dev.eikichi.mactrackpad.ui.SendMode
+import dev.eikichi.mactrackpad.ui.SettingsScreen
 import dev.eikichi.mactrackpad.ui.TrackpadScreen
 
 class MainActivity : ComponentActivity() {
@@ -27,9 +34,16 @@ class MainActivity : ComponentActivity() {
                     val state by vm.connection.state.collectAsStateWithLifecycle()
                     val services by vm.discovery.services.collectAsStateWithLifecycle()
                     val wakeState by vm.wakeState.collectAsStateWithLifecycle()
+                    val settings by vm.settings.collectAsStateWithLifecycle()
+                    var showSettings by rememberSaveable { mutableStateOf(false) }
+                    LaunchedEffect(showSettings) {
+                        vm.settingsOpen = showSettings
+                        if (showSettings) vm.onVolumeFocusLost()
+                    }
+                    BackHandler(enabled = showSettings) { showSettings = false }
                     val p = pairing
-                    if (p == null) {
-                        PairingScreen(
+                    when {
+                        p == null -> PairingScreen(
                             services = services,
                             state = state,
                             onStartDiscovery = { vm.discovery.start() },
@@ -37,17 +51,27 @@ class MainActivity : ComponentActivity() {
                             onConnect = { host, port -> vm.connection.connect(host, port, null) },
                             onSubmitPin = { vm.connection.submitPin(it) },
                         )
-                    } else {
-                        TrackpadScreen(
+                        showSettings -> SettingsScreen(
+                            settings = settings,
+                            pairing = p,
+                            onUpdate = vm::updateSettings,
+                            onUnpair = { showSettings = false; vm.unpair() },
+                            onBack = { showSettings = false },
+                        )
+                        else -> TrackpadScreen(
                             state = state,
                             hostName = p.hostName,
-                            sensitivity = 1.0f,
+                            sensitivity = settings.sensitivity,
                             onMove = vm.connection::move,
                             onSend = vm.connection::send,
-                            onUnpair = vm::unpair,
                             suppressTaps = vm.suppressTaps,
                             wakeState = wakeState,
                             onWake = vm::wake,
+                            scrollInvert = settings.scrollInvert,
+                            tapToClick = settings.tapToClick,
+                            textSendMode = runCatching { SendMode.valueOf(settings.textSendMode) }.getOrDefault(SendMode.LIVE),
+                            onTextSendModeChange = { m -> vm.updateSettings { it.copy(textSendMode = m.name) } },
+                            onOpenSettings = { showSettings = true },
                         )
                     }
                 }
@@ -58,11 +82,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.autoConnect()
+        vm.onForeground()
     }
 
-    /** True only when paired and the socket is Connected — the only time we hijack volume keys. */
+    /** True only when paired, connected, and the settings screen isn't covering the pad. */
     private fun canIntercept(): Boolean =
-        vm.pairing.value != null && vm.connection.state.value is ConnectionState.Connected
+        vm.pairing.value != null && vm.connection.state.value is ConnectionState.Connected && !vm.settingsOpen
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val kc = event.keyCode

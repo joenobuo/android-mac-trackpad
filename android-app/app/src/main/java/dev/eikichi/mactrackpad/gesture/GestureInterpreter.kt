@@ -37,6 +37,10 @@ class GestureInterpreter(
      * are unaffected. */
     var suppressTaps: Boolean = false
 
+    /** Setting (Magic Trackpad "Tap to click"). When false, quick taps emit no Click (left or right).
+     * Drag lock keeps working. */
+    var tapToClick: Boolean = true
+
     private var mode = Mode.IDLE
     private var lastCentroidX = 0f
     private var lastCentroidY = 0f
@@ -163,7 +167,7 @@ class GestureInterpreter(
         } else if (wasMode == Mode.ONE && liftedCount == 1 && !escalated) {
             val q = pointers.values.first()
             if (timeMs - q.downTime < tapTimeoutMs && q.maxExcursion <= tapSlopPx) {
-                if (!suppressTaps) out += TrackpadAction.Click("l", 1)
+                if (!suppressTaps && tapToClick) out += TrackpadAction.Click("l", 1)
                 lastTapUpTime = timeMs
             }
         } else if (twoFingerTapPending && (wasMode == Mode.TWO || twoFingerFirstLiftJustHappened)) {
@@ -172,7 +176,7 @@ class GestureInterpreter(
             val quick = timeMs - p.downTime < tapTimeoutMs && p.maxExcursion <= tapSlopPx
             twoFingerTapQualifies = twoFingerTapQualifies && quick
             if (liftedCount == 1) {
-                if (twoFingerTapQualifies && !suppressTaps) out += TrackpadAction.Click("r", 1)
+                if (twoFingerTapQualifies && !suppressTaps && tapToClick) out += TrackpadAction.Click("r", 1)
                 twoFingerTapPending = false
             }
         }

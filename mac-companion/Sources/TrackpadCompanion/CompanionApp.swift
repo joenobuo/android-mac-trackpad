@@ -43,6 +43,8 @@ struct MenuContent: View {
         Picker("テキスト注入", selection: $state.textInjectionMode) {
             ForEach(TextInjectionMode.allCases) { m in Text(m.label).tag(m) }
         }
+        Toggle("ログイン時に起動", isOn: $state.launchAtLogin)
+        if let e = state.loginItemError { Text(e).font(.caption).foregroundStyle(.red) }
         Divider()
         if state.devices.isEmpty {
             Text("ペアリング済み端末なし")
