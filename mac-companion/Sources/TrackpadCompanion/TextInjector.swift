@@ -53,13 +53,86 @@ final class TextInjector {
 
     // MARK: keys
 
+    /// Virtual key codes / masks for modifiers we post `flagsChanged` events for.
+    private static let modifierOrder: [(UInt16, CGEventFlags)] = [
+        (55, .maskCommand), (56, .maskShift), (58, .maskAlternate), (59, .maskControl),
+    ]
+
+    private func postFlagsChanged(virtualKey: UInt16, flags: CGEventFlags, keyDown: Bool) {
+        guard let ev = CGEvent(keyboardEventSource: nil, virtualKey: virtualKey, keyDown: keyDown) else { return }
+        ev.type = .flagsChanged
+        ev.flags = flags
+        ev.post(tap: .cghidEventTap)
+    }
+
     func press(_ stroke: KeyStroke) {
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: false) else { return }
         down.flags = stroke.flags
         up.flags = stroke.flags
+
+        // Modifiers present in `stroke.flags` are also asserted via flagsChanged events, since a
+        // keyDown/keyUp's `.flags` field alone doesn't update the system's persistent modifier
+        // state — without this, a modifier used for a shortcut can appear "stuck" for subsequent
+        // unrelated clicks/keys until a real physical modifier press/release resyncs it.
+        let active = Self.modifierOrder.filter { stroke.flags.contains($0.1) }
+        var accumulated: CGEventFlags = []
+        for (code, mask) in active {
+            accumulated.insert(mask)
+            postFlagsChanged(virtualKey: code, flags: accumulated, keyDown: true)
+        }
+
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
+
+        for (code, mask) in active.reversed() {
+            accumulated.remove(mask)
+            postFlagsChanged(virtualKey: code, flags: accumulated, keyDown: false)
+        }
+    }
+
+    /// Cache of resolved key codes, keyed by (layout id, character), since `UCKeyTranslate`
+    /// scanning is relatively expensive and the layout rarely changes mid-session.
+    private static var keyCodeCache: [String: (UInt16, needsShift: Bool)] = [:]
+
+    /// Virtual key that types `ch` on the current keyboard layout, and whether Shift is needed.
+    /// `nil` if no key on the layout produces `ch`. Resolves against the *active* layout so
+    /// non-ANSI layouts (JIS, etc.) still work, rather than hard-coding ANSI virtual key codes.
+    static func keyCode(for ch: Character) -> (UInt16, needsShift: Bool)? {
+        guard let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let layoutId = sourceId(src) else { return nil }
+        let cacheKey = "\(layoutId)|\(ch)"
+        if let cached = keyCodeCache[cacheKey] { return cached }
+        guard let dataPtr = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(dataPtr).takeUnretainedValue()
+        let target = String(ch)
+        var result: (UInt16, Bool)?
+        let kbdType = UInt32(LMGetKbdType())
+        let byteCount = CFDataGetLength(data)
+        withUnsafeTemporaryAllocation(byteCount: byteCount, alignment: MemoryLayout<UCKeyboardLayout>.alignment) { buf in
+            CFDataGetBytes(data, CFRange(location: 0, length: byteCount), buf.baseAddress!.assumingMemoryBound(to: UInt8.self))
+            guard let layoutPtr = buf.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
+            for shift in [false, true] {
+                if result != nil { break }
+                for virtualKey in UInt16(0)..<128 {
+                    var deadKeyState: UInt32 = 0
+                    var output = [UniChar](repeating: 0, count: 4)
+                    var actualLength = 0
+                    let modifierKeyState: UInt32 = shift ? (UInt32(shiftKey) >> 8) & 0xFF : 0
+                    let status = UCKeyTranslate(
+                        layoutPtr, virtualKey, UInt16(kUCKeyActionDown), modifierKeyState,
+                        kbdType, OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                        &deadKeyState, output.count, &actualLength, &output)
+                    if status == noErr, actualLength > 0,
+                       String(utf16CodeUnits: output, count: actualLength) == target {
+                        result = (virtualKey, shift)
+                        break
+                    }
+                }
+            }
+        }
+        if let result { keyCodeCache[cacheKey] = result }
+        return result
     }
 
     // MARK: text

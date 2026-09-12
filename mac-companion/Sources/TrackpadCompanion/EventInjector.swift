@@ -70,8 +70,20 @@ final class EventInjector {
             }
         case let .zoom(s):
             let n = zoom.feed(scale: s, at: Date().timeIntervalSinceReferenceDate)
+            guard n != 0 else { break }
+            // Menus define Zoom In as ⌘+ (Shift+= on US layouts); some apps only match the exact
+            // equivalent, so send ⌘⇧= rather than bare ⌘=. Resolve the actual key codes from the
+            // active keyboard layout (falling back to ANSI 24/27) so non-US layouts still work.
+            let stroke: KeyStroke
+            if n > 0 {
+                let (code, shift) = TextInjector.keyCode(for: "+") ?? (24, true)
+                stroke = KeyStroke(keyCode: code, flags: shift ? [.maskCommand, .maskShift] : .maskCommand)
+            } else {
+                let (code, shift) = TextInjector.keyCode(for: "-") ?? (27, false)
+                stroke = KeyStroke(keyCode: code, flags: shift ? [.maskCommand, .maskShift] : .maskCommand)
+            }
             for _ in 0..<abs(n) {
-                text.press(KeyStroke(keyCode: n > 0 ? 24 : 27, flags: .maskCommand))   // ⌘= / ⌘-
+                text.press(stroke)
             }
         case .wakeDisplay:
             position = nil
