@@ -5,9 +5,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.Closeable
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.SocketException
 
 /**
  * One UDP socket to the Mac for the `mv`/`scr` fast path, for the lifetime of a single `ready`
@@ -31,7 +33,14 @@ class UdpChannel(
                 val buf = ByteArray(256)
                 val pkt = DatagramPacket(buf, buf.size)
                 while (true) {
-                    socket.receive(pkt)
+                    try {
+                        socket.receive(pkt)
+                    } catch (e: SocketException) {
+                        break
+                    } catch (e: IOException) {
+                        Log.w(TAG, "receive failed: ${e.message}")
+                        continue
+                    }
                     if (UdpCodec.isPong(buf, pkt.length)) onPong()
                 }
             }

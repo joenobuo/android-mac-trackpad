@@ -3,7 +3,7 @@ import Network
 import TrackpadCore
 
 /// Listens on `port`/udp. Each remote endpoint gets its own NWConnection; datagrams are passed
-/// through `UdpGate`, valid `mv` messages go to `inject` (in arrival order per endpoint) and a
+/// through `UdpGate`, valid `mv`/`scr` messages go to `inject` (in arrival order per endpoint) and a
 /// `ping` is answered with a `pong` datagram to the sender.
 ///
 /// UDP "connections" never receive a FIN, so an idle one would otherwise never error and never

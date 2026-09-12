@@ -93,13 +93,20 @@ class ConnectionManager(
     private var missedPongs = 0
     private val policy = ReconnectPolicy()
     private var userDisconnected = false
-    private var udp: UdpChannel? = null
+    @Volatile private var udp: UdpChannel? = null
     private var udpEnabled = true
     private var udpSid: String? = null
-    private var udpJob: Job? = null
+    @Volatile private var udpJob: Job? = null
     private val udpHealth = UdpHealth()
-    private var udpHeartbeat: Job? = null
+    @Volatile private var udpHeartbeat: Job? = null
     // ---
+
+    /**
+     * Set by [shutdown] before it touches `udp`/`udpJob`/`udpHeartbeat` off-[conn] (see the
+     * comment on [shutdown]). Volatile so the [conn]-confined `startUdp()` adoption check and the
+     * heartbeat loop observe it promptly and refuse to resurrect UDP after teardown has begun.
+     */
+    @Volatile private var shuttingDown = false
 
     private val coalescer = MoveCoalescer()
 
@@ -254,13 +261,13 @@ class ConnectionManager(
                     // (e.g. setUdpEnabled(false) then quickly back to true) still resumes here:
                     // `udp == null` and re-checking this coroutine's own cancellation state stop
                     // it from adopting a second channel alongside (or instead of) a newer one.
-                    if (currentCoroutineContext().isActive && udp == null &&
+                    if (currentCoroutineContext().isActive && udp == null && !shuttingDown &&
                         _state.value is ConnectionState.Connected && udpSid == sid && udpEnabled
                     ) {
                         udp = channel
                         ch = null            // adopted: don't close in finally
                         udpHeartbeat = scope.launch(conn) {
-                            while (isActive) {
+                            while (isActive && !shuttingDown) {
                                 if (udpHealth.onTick(clock())) udp?.sendPing()
                                 _udpActive.value = udpHealth.active
                                 delay(500)
@@ -290,7 +297,7 @@ class ConnectionManager(
             if (!enabled) {
                 udpHeartbeat?.cancel(); udpJob?.cancel(); udp?.close(); udp = null
                 udpHealth.reset(); _udpActive.value = false
-            } else if (_state.value is ConnectionState.Connected && udp == null && udpJob?.isActive != true) {
+            } else if (_state.value is ConnectionState.Connected && udp == null) {
                 startUdp()
             }
         }
@@ -359,6 +366,10 @@ class ConnectionManager(
         // viewModelScope in onCleared()), so that launch would never execute and the UDP socket's
         // receive-loop thread would leak for the process lifetime. Safe because `shutdown()` is
         // the terminal call on this instance and `DatagramSocket.close()` is thread-safe.
+        // `shuttingDown` is set first (and `udp`/`udpJob`/`udpHeartbeat` are `@Volatile`) so an
+        // in-flight `startUdp()` adoption on [conn] — which races this off-thread teardown —
+        // reliably observes it and refuses to adopt a channel after we've started closing.
+        shuttingDown = true
         udpHeartbeat?.cancel(); udpJob?.cancel(); udp?.close(); udp = null
         disconnect()
         if (ownsDispatcher) (conn as? ExecutorCoroutineDispatcher)?.close()
