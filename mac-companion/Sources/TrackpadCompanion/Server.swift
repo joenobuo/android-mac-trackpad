@@ -14,6 +14,12 @@ final class Server: @unchecked Sendable {
     private var listener: NWListener?
     private var sessions: [String: Session] = [:]
     private let lock = NSLock()
+    private var activeSids: [String: String] = [:]      // sessionId → udpSid, under `lock`
+    private var udp: UdpServer?
+    /// Ordered UDP `mv` injection pipe: datagrams are authenticated by udpSid on the UDP queue
+    /// and fed through this stream to a single MainActor consumer, so they never interleave out
+    /// of arrival order.
+    private let udpPipe = AsyncStream<Message>.makeStream()
 
     @MainActor
     init(state: AppState) {
@@ -54,12 +60,24 @@ final class Server: @unchecked Sendable {
                                       onClose: { [weak self] id in self?.remove(id: id) },
                                       hasOtherAuthenticated: { [weak self] id in
                                           ((await self?.otherAuthenticatedSessions(excluding: id)) ?? 0) > 0
-                                      })
+                                      },
+                                      onAuthenticated: { [weak self] id, sid in self?.registerSid(id, sid) })
                 self.lock.withLock { self.sessions[session.id] = session }
                 Task { await session.start() }
             }
             l.start(queue: .global(qos: .userInteractive))
             listener = l
+
+            // UDP fast path for `mv`: datagrams are authenticated by udpSid and injected in order
+            // through a single MainActor consumer so they never interleave out of sequence.
+            let injector = self.injector
+            let stream = udpPipe.stream
+            Task { @MainActor in for await m in stream { await injector.handle(m) } }
+            let u = UdpServer(port: Self.port,
+                              isValidSid: { [weak self] in self?.isValidSid($0) ?? false },
+                              inject: { [weak self] m in self?.udpPipe.continuation.yield(m) })
+            u.start()
+            udp = u
         } catch {
             state.status = "起動失敗: \(error)"
         }
@@ -85,7 +103,18 @@ final class Server: @unchecked Sendable {
     }
 
     /// Called by a `Session` when it closes, so finished sessions do not accumulate.
-    func remove(id: String) { lock.withLock { _ = sessions.removeValue(forKey: id) } }
+    func remove(id: String) {
+        lock.withLock {
+            _ = sessions.removeValue(forKey: id)
+            _ = activeSids.removeValue(forKey: id)
+        }
+    }
+
+    /// Whether `sid` is a currently-registered udpSid for some live, authenticated session.
+    func isValidSid(_ sid: String) -> Bool { lock.withLock { activeSids.values.contains(sid) } }
+
+    /// Registers `sid` as the UDP identity for session `id` once it authenticates.
+    private func registerSid(_ id: String, _ sid: String) { lock.withLock { activeSids[id] = sid } }
 
     @MainActor
     func setAcceleration(_ on: Bool) { injector.setAcceleration(on) }
