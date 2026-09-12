@@ -154,6 +154,10 @@ fun TrackpadScreen(
                                     is TrackpadAction.ButtonUp -> {
                                         onSend(Message.Btn(a.button, "u"))
                                     }
+                                    is TrackpadAction.Zoom -> {
+                                        stopInertia()
+                                        onSend(Message.Zoom(a.scale))
+                                    }
                                     is TrackpadAction.Fling -> {
                                         val k = sensitivity / density.density
                                         val s = if (scrollInvert) -1f else 1f
