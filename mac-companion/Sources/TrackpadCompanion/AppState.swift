@@ -14,6 +14,17 @@ final class AppState: ObservableObject {
         TextInjectionMode(rawValue: UserDefaults.standard.string(forKey: "textInjectionMode") ?? "") ?? .inputSource {
         didSet { UserDefaults.standard.set(textInjectionMode.rawValue, forKey: "textInjectionMode") }
     }
+    @Published var launchAtLogin: Bool = LoginItem.isEnabled {
+        didSet {
+            guard launchAtLogin != oldValue else { return }
+            do { try LoginItem.set(launchAtLogin); loginItemError = nil }
+            catch {
+                loginItemError = "ログイン項目の変更に失敗: \(error.localizedDescription)"
+                launchAtLogin = oldValue
+            }
+        }
+    }
+    @Published var loginItemError: String?
 
     let pairingStore = PairingStore(persistence: FilePersistence(url: FilePersistence.defaultURL))
     let hostName = Host.current().localizedName ?? "Mac"
