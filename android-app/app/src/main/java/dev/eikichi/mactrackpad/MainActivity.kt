@@ -5,10 +5,13 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.eikichi.mactrackpad.net.ConnectionState
+import dev.eikichi.mactrackpad.ui.AppTheme
 import dev.eikichi.mactrackpad.ui.PairingScreen
 import dev.eikichi.mactrackpad.ui.SendMode
 import dev.eikichi.mactrackpad.ui.SettingsScreen
@@ -26,10 +30,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
-            MaterialTheme {
-                Surface {
+            AppTheme {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     val pairing by vm.pairing.collectAsStateWithLifecycle()
                     val state by vm.connection.state.collectAsStateWithLifecycle()
                     val services by vm.discovery.services.collectAsStateWithLifecycle()

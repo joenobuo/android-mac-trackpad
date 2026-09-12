@@ -3,19 +3,16 @@ package dev.eikichi.mactrackpad.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,36 +80,29 @@ fun TrackpadScreen(
         inertiaJob = null
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                when {
-                    wakeState is WakeState.Working -> "⏻ 起こしています… ${wakeState.elapsedSec}s"
-                    wakeState is WakeState.Success -> "⏻ 起きました。接続中…"
-                    wakeState is WakeState.Failed -> "⏻ ${wakeState.message}"
-                    state is ConnectionState.Connected -> "● $hostName" + if (udpActive) " · UDP" else ""
-                    state is ConnectionState.Connecting -> "○ 接続中…"
-                    else -> "○ 未接続（再接続中）"
-                },
-                modifier = Modifier.weight(1f),
-            )
-            if (state !is ConnectionState.Connected) {
-                TextButton(onClick = onWake, enabled = wakeState !is WakeState.Working) { Text("Macを起こす") }
-            }
-            IconButton(onClick = { keyboardOpen = !keyboardOpen }) {
-                Icon(Icons.Default.Keyboard, contentDescription = "キーボード")
-            }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Default.Settings, contentDescription = "設定")
-            }
-        }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .statusBarsPadding()
+            .imePadding(),
+    ) {
+        TrackpadTopBar(
+            state = state,
+            hostName = hostName,
+            wakeState = wakeState,
+            udpActive = udpActive,
+            keyboardOpen = keyboardOpen,
+            onWake = onWake,
+            onToggleKeyboard = { keyboardOpen = !keyboardOpen },
+            onOpenSettings = onOpenSettings,
+        )
         Box(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(8.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.large)
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .padSurface()
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         try {
@@ -183,14 +173,17 @@ fun TrackpadScreen(
                         }
                     }
                 },
-        )
+        ) {
+            PadHint(Modifier.align(Alignment.BottomCenter))
+        }
         if (keyboardOpen) {
             KeyboardPanel(
                 onSend = onSend,
-                modifier = Modifier.padding(bottom = 8.dp),
                 mode = textSendMode,
                 onModeChange = onTextSendModeChange,
             )
+        } else {
+            Spacer(Modifier.navigationBarsPadding().height(8.dp))
         }
     }
 }
