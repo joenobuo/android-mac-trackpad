@@ -6,7 +6,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +60,7 @@ fun TrackpadScreen(
     val scope = rememberCoroutineScope()
     // A single in-flight inertia coroutine; restarted on each Fling, cancelled on new touch.
     var inertiaJob by remember { mutableStateOf<Job?>(null) }
+    var keyboardOpen by rememberSaveable { mutableStateOf(false) }
 
     fun stopInertia() {
         inertia.stop()
@@ -61,7 +68,7 @@ fun TrackpadScreen(
         inertiaJob = null
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -72,6 +79,9 @@ fun TrackpadScreen(
                 },
                 modifier = Modifier.weight(1f),
             )
+            IconButton(onClick = { keyboardOpen = !keyboardOpen }) {
+                Icon(Icons.Default.Keyboard, contentDescription = "キーボード")
+            }
             TextButton(onClick = onUnpair) { Text("ペアリング解除") }
         }
         Box(
@@ -145,5 +155,6 @@ fun TrackpadScreen(
                     }
                 },
         )
+        if (keyboardOpen) KeyboardPanel(onSend = onSend, modifier = Modifier.padding(bottom = 8.dp))
     }
 }

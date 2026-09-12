@@ -18,7 +18,7 @@ final class Server: @unchecked Sendable {
     @MainActor
     init(state: AppState) {
         self.state = state
-        self.injector = EventInjector(accelerationEnabled: state.accelerationEnabled)
+        self.injector = EventInjector(accelerationEnabled: state.accelerationEnabled, textMode: state.textInjectionMode)
         self.store = state.pairingStore
         self.hostName = state.hostName
         self.macAddr = state.macAddr
@@ -75,4 +75,7 @@ final class Server: @unchecked Sendable {
 
     @MainActor
     func setAcceleration(_ on: Bool) { injector.setAcceleration(on) }
+
+    @MainActor
+    func setTextInjectionMode(_ m: TextInjectionMode) { injector.setTextInjectionMode(m) }
 }
