@@ -30,8 +30,12 @@ KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 security import "$TMP/id.p12" -k "$KEYCHAIN" -P x -T /usr/bin/codesign -T /usr/bin/security >/dev/null
 # Trust the cert for code signing (user trust store; a password dialog may appear once).
 security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$TMP/cert.pem"
-# Let codesign use the key without a prompt per build.
-security set-key-partition-list -S apple-tool:,apple: -s -k "" "$KEYCHAIN" >/dev/null 2>&1 || true
+# Let codesign use the key without a prompt per build. This fails on a login keychain that has a
+# real password (a bare "" password does not unlock it); when it fails, codesign will prompt once
+# on the first build instead.
+if ! security set-key-partition-list -S apple-tool:,apple: -s "$KEYCHAIN" >/dev/null 2>&1; then
+  echo "note: could not pre-authorize the key; the first codesign run will ask for the keychain password — click \"Always Allow\" (not \"Allow\") so it does not ask again." >&2
+fi
 if security find-identity -v -p codesigning 2>/dev/null | grep -qF "\"$NAME\""; then
   echo "created identity '$NAME'"
 else

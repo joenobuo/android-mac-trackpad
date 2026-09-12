@@ -29,6 +29,8 @@ tccutil reset Accessibility dev.eikichi.mactrackpad.companion   # 証明書を�
 open build/MacTrackpadCompanion.app                   # 権限を付け直す。以後の再ビルドでは不要
 ```
 
+初回の署名でキーチェーンのダイアログが出たら「常に許可」を選ぶ（「許可」だとビルドのたびに聞かれる）。
+
 ### Android
 ```
 cd android-app
