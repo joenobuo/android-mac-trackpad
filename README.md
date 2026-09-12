@@ -35,7 +35,7 @@ LAN 内利用のみを想定。TLS は使わない。初回接続は Mac 画面�
 
 ## Wake-on-LAN の前提
 - システム設定 → エネルギー → 「ネットワークアクセスによるスリープ解除」を ON
-- Mac Studio は有線 Ethernet で接続する（Wi-Fi 経由の WoL は Apple Silicon で不安定）
+- Mac Studio は有線 Ethernet を推奨（Wi-Fi 経由の WoL は Apple Silicon で不安定とされる）。ただし Wi-Fi のみの環境でも動作確認済み（2026-09-12、Mac Studio + 5GHz Wi-Fi: マジックパケットで DarkWake → 認証プローブ → wakeDisplay で FullWake、タップから約 4 秒）。スリープ突入自体に 1 分程度かかることがある
 - Mac の IP はルータの DHCP 予約などで固定することを推奨
 - 起こす操作はアプリ内の「Macを起こす」ボタン、またはクイック設定タイル「Macを起こす」から。成功判定は WebSocket 認証完了で、最大 30 秒で諦める
 
