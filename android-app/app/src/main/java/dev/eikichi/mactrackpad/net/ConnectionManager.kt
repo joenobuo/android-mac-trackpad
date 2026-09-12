@@ -10,6 +10,7 @@ import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -231,22 +232,31 @@ class ConnectionManager(
                 // Identity anchor for the stale-pong guard below: unlike [ch] (nulled once adopted,
                 // so `finally` won't close a channel we're keeping), this is never cleared, so a
                 // pong arriving after this channel is replaced/closed still compares correctly.
-                lateinit var thisChannel: UdpChannel
+                // A plain array (not `lateinit`) so the `onPong` hop can never see it unset: a
+                // datagram could in theory arrive before construction finishes.
+                val holder = arrayOfNulls<UdpChannel>(1)
                 try {
                     withContext(Dispatchers.IO + NonCancellable) {
                         ch = runCatching {
                             UdpChannel(host, port, sid, scope) {
                                 scope.launch(conn) {
-                                    if (udp === thisChannel) {
+                                    val me = holder[0]
+                                    if (me != null && udp === me) {
                                         udpHealth.onPong(clock())
                                         _udpActive.value = udpHealth.active
                                     }
                                 }
-                            }.also { thisChannel = it }
+                            }.also { holder[0] = it }
                         }.getOrNull()
                     }
                     val channel = ch ?: return@launch
-                    if (_state.value is ConnectionState.Connected && udpSid == sid && udpEnabled) {
+                    // Construction runs under NonCancellable, so a job cancelled in the meantime
+                    // (e.g. setUdpEnabled(false) then quickly back to true) still resumes here:
+                    // `udp == null` and re-checking this coroutine's own cancellation state stop
+                    // it from adopting a second channel alongside (or instead of) a newer one.
+                    if (currentCoroutineContext().isActive && udp == null &&
+                        _state.value is ConnectionState.Connected && udpSid == sid && udpEnabled
+                    ) {
                         udp = channel
                         ch = null            // adopted: don't close in finally
                         udpHeartbeat = scope.launch(conn) {
@@ -344,6 +354,12 @@ class ConnectionManager(
 
     /** Tear down for good: disconnect and release the dispatcher thread we created. */
     fun shutdown() {
+        // Off-`conn` on purpose: `disconnect()` below launches on `scope`, which callers typically
+        // tie to a lifecycle that is already cancelled by the time `shutdown()` runs (e.g.
+        // viewModelScope in onCleared()), so that launch would never execute and the UDP socket's
+        // receive-loop thread would leak for the process lifetime. Safe because `shutdown()` is
+        // the terminal call on this instance and `DatagramSocket.close()` is thread-safe.
+        udpHeartbeat?.cancel(); udpJob?.cancel(); udp?.close(); udp = null
         disconnect()
         if (ownsDispatcher) (conn as? ExecutorCoroutineDispatcher)?.close()
     }
