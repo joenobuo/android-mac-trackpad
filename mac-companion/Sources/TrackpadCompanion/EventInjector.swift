@@ -70,16 +70,15 @@ final class EventInjector {
             case (.right, .up): rightDown = false; post(.rightMouseUp, at: p, button: .right)
             }
         case let .scr(dx, dy):
-            // Natural scrolling: finger-down (dy>0) should move content the Magic Trackpad way.
-            // wheel1 = vertical, wheel2 = horizontal, pixel units. Sign verified on device (Task 4 manual);
-            // flip here if direction feels inverted.
+            // Scroll direction: verified on device to feel right with the finger-following (same-sign)
+            // mapping. wheel1 = vertical, wheel2 = horizontal, pixel units.
             // Guard finiteness and clamp before converting: Int32(Double) traps on NaN/±Inf/|v|>2^31.
             func wheel(_ v: Double) -> Int32 {
                 guard v.isFinite else { return 0 }
                 return Int32(max(-100_000, min(100_000, v.rounded())))
             }
             if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
-                                wheelCount: 2, wheel1: wheel(-dy), wheel2: wheel(-dx), wheel3: 0) {
+                                wheelCount: 2, wheel1: wheel(dy), wheel2: wheel(dx), wheel3: 0) {
                 ev.post(tap: .cghidEventTap)
             }
         default:
