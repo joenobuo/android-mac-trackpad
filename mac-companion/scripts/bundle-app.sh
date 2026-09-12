@@ -26,5 +26,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSBonjourServices</key><array><string>_mactrackpad._tcp</string></array>
 </dict></plist>
 PLIST
-codesign --force --sign - --identifier dev.eikichi.mactrackpad.companion "$APP"
+SIGN_IDENTITY="${SIGN_IDENTITY:-MacTrackpad Dev}"
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "\"$SIGN_IDENTITY\""; then
+  codesign --force --sign "$SIGN_IDENTITY" --identifier dev.eikichi.mactrackpad.companion --timestamp=none "$APP"
+  echo "signing: $SIGN_IDENTITY"
+else
+  codesign --force --sign - --identifier dev.eikichi.mactrackpad.companion "$APP"
+  echo "signing: ad-hoc (run scripts/make-signing-cert.sh to keep the Accessibility grant across rebuilds)"
+fi
 echo "built $APP"

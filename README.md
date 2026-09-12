@@ -18,6 +18,17 @@ open build/MacTrackpadCompanion.app
 ```
 初回起動時に「アクセシビリティ」権限を求めるダイアログが出る。システム設定 → プライバシーとセキュリティ → アクセシビリティで MacTrackpadCompanion を ON にして再起動する。
 
+### Mac 側の署名（初回のみ）
+
+ad-hoc 署名だと再ビルドのたびにアクセシビリティ権限が外れる。最初に一度だけ自己署名の証明書を作っておくと、以後は権限が残る（Apple Developer アカウント不要）。
+
+```bash
+cd mac-companion && scripts/make-signing-cert.sh      # ログインキーチェーンに "MacTrackpad Dev" を作成（パスワードダイアログが出ることがある）
+scripts/bundle-app.sh                                 # "signing: MacTrackpad Dev" と出れば OK
+tccutil reset Accessibility dev.eikichi.mactrackpad.companion   # 証明書を変えた直後の一度だけ
+open build/MacTrackpadCompanion.app                   # 権限を付け直す。以後の再ビルドでは不要
+```
+
 ### Android
 ```
 cd android-app

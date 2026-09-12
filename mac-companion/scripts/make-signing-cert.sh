@@ -1,0 +1,34 @@
+#!/bin/bash
+# Creates a self-signed Code Signing certificate "MacTrackpad Dev" in the login keychain so that
+# rebuilds of MacTrackpadCompanion keep their TCC (Accessibility) grant: TCC keys the grant on the
+# app's designated requirement (identifier + signing certificate), not on the binary's cdhash.
+# Idempotent: exits 0 if the identity already exists. No Apple Developer account needed.
+set -euo pipefail
+NAME="${1:-MacTrackpad Dev}"
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "\"$NAME\""; then
+  echo "identity '$NAME' already exists"; exit 0
+fi
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+cat > "$TMP/ext.cnf" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = $NAME
+[ext]
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+basicConstraints = critical, CA:false
+subjectKeyIdentifier = hash
+EOF
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$TMP/ext.cnf" \
+  -keyout "$TMP/key.pem" -out "$TMP/cert.pem" >/dev/null 2>&1
+openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -out "$TMP/id.p12" -passout pass:x -name "$NAME"
+KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+security import "$TMP/id.p12" -k "$KEYCHAIN" -P x -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+# Trust the cert for code signing (user trust store; a password dialog may appear once).
+security add-trusted-cert -r trustRoot -p codeSign -k "$KEYCHAIN" "$TMP/cert.pem"
+# Let codesign use the key without a prompt per build.
+security set-key-partition-list -S apple-tool:,apple: -s -k "" "$KEYCHAIN" >/dev/null 2>&1 || true
+security find-identity -v -p codesigning | grep "$NAME" && echo "created identity '$NAME'"
