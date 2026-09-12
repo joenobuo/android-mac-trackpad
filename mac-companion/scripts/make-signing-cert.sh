@@ -25,7 +25,10 @@ EOF
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$TMP/ext.cnf" \
   -keyout "$TMP/key.pem" -out "$TMP/cert.pem" >/dev/null 2>&1
 # The pkcs12 password "x" is a throwaway used only within this run (file lives in $TMP and is removed on exit).
-openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -out "$TMP/id.p12" -passout pass:x -name "$NAME"
+# OpenSSL 3 defaults to AES/PBKDF2/SHA-256 for PKCS#12, which macOS `security import` cannot read
+# ("MAC verification failed"). Force the legacy PBE algorithms that Keychain accepts.
+openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -out "$TMP/id.p12" -passout pass:x -name "$NAME" \
+  -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 security import "$TMP/id.p12" -k "$KEYCHAIN" -P x -T /usr/bin/codesign -T /usr/bin/security >/dev/null
 # Trust the cert for code signing (user trust store; a password dialog may appear once).
