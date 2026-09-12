@@ -19,7 +19,7 @@ final class Server: @unchecked Sendable {
     /// Ordered UDP `mv` injection pipe: datagrams are authenticated by udpSid on the UDP queue
     /// and fed through this stream to a single MainActor consumer, so they never interleave out
     /// of arrival order.
-    private let udpPipe = AsyncStream<Message>.makeStream()
+    private let udpPipe = AsyncStream<Message>.makeStream(bufferingPolicy: .bufferingNewest(64))
 
     @MainActor
     init(state: AppState) {
@@ -32,6 +32,7 @@ final class Server: @unchecked Sendable {
 
     @MainActor
     func start() {
+        guard listener == nil else { return }
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         let ws = NWProtocolWebSocket.Options()
