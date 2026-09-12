@@ -111,12 +111,25 @@ final class TextInjector {
         return nil
     }
 
-    /// `kTISPropertyInputSourceType` is `kTISTypeKeyboardLayout` for every keyboard layout,
-    /// including non-ASCII ones (Russian, Greek, ...), so it can't tell us whether typing Latin
-    /// text through it will work. Check `kTISPropertyInputSourceIsASCIICapable` instead.
+    /// `kTISPropertyInputSourceIsASCIICapable` alone is not enough: it's a property of the input
+    /// *source*, not the active input *mode*. Japanese Kotoeri owns a Roman sub-mode and reports
+    /// ASCII-capable true even while the user is in かな mode, so relying on this alone would skip
+    /// the ABC switch in exactly the case it exists for. We only skip switching when the current
+    /// source is also a plain keyboard layout (`kTISTypeKeyboardLayout`) — an IME's composite
+    /// source (e.g. Kotoeri) is a different input source type and always requires switching away.
     private static func isASCIICapable(_ src: TISInputSource) -> Bool {
         guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceIsASCIICapable) else { return false }
         return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(ptr).takeUnretainedValue())
+    }
+
+    /// True only for a plain keyboard layout (not an IME/input method's composite input source).
+    /// Combined with `isASCIICapable`, this correctly distinguishes "ABC/US layout" (skip switch)
+    /// from "Kotoeri in Roman mode" (still switch), since the latter is ASCII-capable but is not a
+    /// `kTISTypeKeyboardLayout` source.
+    private static func isKeyboardLayout(_ src: TISInputSource) -> Bool {
+        guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceType) else { return false }
+        let type = Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
+        return type == (kTISTypeKeyboardLayout as String)
     }
 
     private static func sourceId(_ src: TISInputSource) -> String? {
@@ -131,7 +144,7 @@ final class TextInjector {
         // changed away from .inputSource by an injection still in flight) — let that restore win.
         if savedSourceId == nil, !pendingRestore,
            let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-           !Self.isASCIICapable(current),
+           !(Self.isKeyboardLayout(current) && Self.isASCIICapable(current)),
            let abc = Self.abcSource() {
             savedSourceId = Self.sourceId(current)
             TISSelectInputSource(abc)
@@ -178,18 +191,33 @@ final class TextInjector {
 
     private func injectViaClipboard(_ segments: [TextSegment]) async {
         let pb = NSPasteboard.general
+        // The 20-UTF-16-unit chunking in TextSegmenter exists for
+        // CGEventKeyboardSetUnicodeString's per-event limit, which doesn't apply to the
+        // pasteboard. Coalesce consecutive `.text` segments into one paste so we don't do a
+        // pasteboard save/restore + Cmd+V + 150ms wait per 20-char chunk; only `.newline` still
+        // breaks a paste (it's sent as a real Enter keystroke).
+        var pending = ""
+        func flushPending() async {
+            guard !pending.isEmpty else { return }
+            let t = pending
+            pending = ""
+            let previous = pb.string(forType: .string)
+            pb.clearContents()
+            pb.setString(t, forType: .string)
+            press(KeyStroke(keyCode: 9, flags: .maskCommand))   // Cmd+V
+            try? await Task.sleep(for: .milliseconds(Self.pasteSettleMs))
+            pb.clearContents()
+            if let previous { pb.setString(previous, forType: .string) }
+        }
         for seg in segments {
             switch seg {
-            case .newline: pressEnter()
+            case .newline:
+                await flushPending()
+                pressEnter()
             case .text(let t):
-                let previous = pb.string(forType: .string)
-                pb.clearContents()
-                pb.setString(t, forType: .string)
-                press(KeyStroke(keyCode: 9, flags: .maskCommand))   // Cmd+V
-                try? await Task.sleep(for: .milliseconds(Self.pasteSettleMs))
-                pb.clearContents()
-                if let previous { pb.setString(previous, forType: .string) }
+                pending += t
             }
         }
+        await flushPending()
     }
 }

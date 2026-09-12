@@ -52,11 +52,18 @@ final class EventInjector {
         case let .txt(s):
             await text.inject(text: s)
         case let .key(k, mod):
-            // A bare single character is injected as text so it lands regardless of the Mac's IME state.
+            // A bare single character (no modifier) is injected as text so it lands regardless of
+            // the Mac's IME state.
             if mod.isEmpty, k.count == 1 {
                 await text.inject(text: k)
             } else if let stroke = KeyMap.resolve(k: k, mod: mod) {
                 text.press(stroke)
+            } else if k.count == 1 {
+                // A non-ASCII single character sent alongside a modifier (e.g. Android's key chip
+                // routing "あ" through `key {k, mod:["cmd"]}`) has no KeyMap entry — fall back to
+                // text injection rather than silently dropping the character. The modifier is lost,
+                // but at least the character lands.
+                await text.inject(text: k)
             } else {
                 NSLog("EventInjector: unresolvable key %@ mod %@", k, mod.joined(separator: ","))
             }
