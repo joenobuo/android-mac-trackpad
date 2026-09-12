@@ -83,6 +83,12 @@ class GestureInterpreter(
     private var pinching = false
     private var pinchStartDist = 0f
     private var pinchLastDist = 0f
+    // Centroid at second-finger-down, used to tell "fingers moving together" (scroll) from
+    // "fingers moving apart/toward" (pinch). Once the centroid has travelled pinchThresholdPx
+    // before a pinch engaged, the gesture is locked as a scroll for the rest of the sequence.
+    private var twoStartCx = 0f
+    private var twoStartCy = 0f
+    private var scrollLocked = false
 
     private fun fingerDistance(): Float {
         if (pointers.size < 2) return 0f
@@ -123,8 +129,10 @@ class GestureInterpreter(
                 twoFingerTapPending = true
                 twoFingerTapQualifies = true
                 pinching = false
+                scrollLocked = false
                 pinchStartDist = fingerDistance()
                 pinchLastDist = pinchStartDist
+                centroid().let { (cx, cy) -> twoStartCx = cx; twoStartCy = cy }
                 recomputeCentroid()
                 resetVelocitySampling(timeMs)
                 releaseDrag
@@ -161,7 +169,15 @@ class GestureInterpreter(
             }
             Mode.TWO -> {
                 val d = fingerDistance()
-                if (!pinching && abs(d - pinchStartDist) >= pinchThresholdPx) {
+                val (ccx, ccy) = centroid()
+                val travel = hypot(ccx - twoStartCx, ccy - twoStartCy)
+                val spread = abs(d - pinchStartDist)
+                // Decide once: whichever crosses the threshold first wins. A pinch also has to be
+                // dominated by the spread (fingers moving apart/toward, not drifting together).
+                if (!pinching && !scrollLocked && travel >= pinchThresholdPx && travel > spread) {
+                    scrollLocked = true
+                }
+                if (!pinching && !scrollLocked && spread >= pinchThresholdPx && spread >= travel) {
                     pinching = true
                     pinchLastDist = d
                     twoFingerTapPending = false
@@ -257,6 +273,7 @@ class GestureInterpreter(
         pinching = false
         pinchStartDist = 0f
         pinchLastDist = 0f
+        scrollLocked = false
     }
 
     /** (Re)anchors full-centroid velocity sampling at the current centroid/time, e.g. when

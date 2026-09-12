@@ -331,4 +331,41 @@ class GestureInterpreterTest {
         val a = g.onMove(0, 130f, 100f, 350)
         assertTrue(a.any { it is TrackpadAction.ButtonDown })
     }
+
+    @Test
+    fun parallelDriftWhileScrollingNeverBecomesPinch() {
+        // Two fingers scroll 200px to the right; the gap drifts open by 60px along the way.
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)                 // d0 = 100
+        var zooms = 0; var scrolls = 0
+        for (i in 1..10) {
+            val a = g.onMove(0, 100f + i * 20f, 100f, 10L + i * 10) + g.onMove(1, 200f + i * 26f, 100f, 11L + i * 10)
+            zooms += a.count { it is TrackpadAction.Zoom }
+            scrolls += a.count { it is TrackpadAction.Scroll }
+        }
+        assertEquals(0, zooms)
+        assertTrue(scrolls > 0)
+    }
+
+    @Test
+    fun onceScrollIsLockedARealPinchStaysScroll() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)
+        g.onMove(0, 100f, 160f, 20); g.onMove(1, 200f, 160f, 21)   // centroid travels 60px → scroll locked
+        val a = g.onMove(0, 40f, 160f, 40) + g.onMove(1, 260f, 160f, 41)   // now spread by 120px
+        assertTrue(a.none { it is TrackpadAction.Zoom })
+    }
+
+    @Test
+    fun pinchThatStartsCleanStillZooms() {
+        val g = gi()
+        g.onDown(0, 100f, 100f, 0)
+        g.onDown(1, 200f, 100f, 5)
+        g.onMove(0, 70f, 100f, 20); g.onMove(1, 230f, 100f, 21)    // symmetric spread: centroid still, d=160
+        val a = g.onMove(0, 50f, 100f, 30) + g.onMove(1, 250f, 100f, 31)
+        assertTrue(a.any { it is TrackpadAction.Zoom })
+        assertTrue(a.none { it is TrackpadAction.Scroll })
+    }
 }
