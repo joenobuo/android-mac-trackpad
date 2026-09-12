@@ -11,6 +11,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -20,7 +21,6 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlin.math.min
 
 sealed interface ConnectionState {
     data class Disconnected(val reason: String? = null) : ConnectionState
@@ -56,6 +56,7 @@ class ConnectionManager(
     private val repo: PairingRepository,
     private val deviceName: String,
     injectedConn: CoroutineDispatcher? = null,
+    private val resolveHost: (suspend (hostName: String) -> String?)? = null,
 ) {
     /** Owned (and closed by [shutdown]) only when the caller did not inject a dispatcher. */
     private val ownsDispatcher = injectedConn == null
@@ -85,7 +86,7 @@ class ConnectionManager(
     private var flushJob: Job? = null
     private var pingJob: Job? = null
     private var missedPongs = 0
-    private var backoffMs = 1000L
+    private val policy = ReconnectPolicy()
     private var userDisconnected = false
     // ---
 
@@ -175,7 +176,7 @@ class ConnectionManager(
     }
 
     private fun onReady(hostName: String) {
-        backoffMs = 1000
+        policy.onSuccess()
         missedPongs = 0
         _state.value = ConnectionState.Connected(hostName)
         flushJob?.cancel()
@@ -209,10 +210,39 @@ class ConnectionManager(
     private fun scheduleReconnect() {
         reconnectJob?.cancel()
         reconnectJob = scope.launch(conn) {
-            delay(backoffMs)
-            backoffMs = min(backoffMs * 2, 10_000)
+            val d = policy.onFailure()
+            var delayMs = d.delayMs
+            if (d.rediscover && resolveHost != null) {
+                val (host, port, token) = target ?: return@launch
+                val hostName = repo.pairing.first()?.hostName
+                val found = hostName?.let { runCatching { resolveHost.invoke(it) }.getOrNull() }
+                if (found != null && found != host) {
+                    Log.i(TAG, "rediscovered $hostName at $found (was $host)")
+                    target = Triple(found, port, token)
+                    repo.updateHost(found, port)
+                    policy.resetBackoff()
+                    delayMs = 1000
+                }
+            }
+            delay(delayMs)
             if (!userDisconnected) open()
         }
+    }
+
+    /** Network came back or the app returned to the foreground: skip the backoff and reconnect now. */
+    fun kick() {
+        scope.launch(conn) {
+            if (userDisconnected || target?.third == null) return@launch
+            if (_state.value is ConnectionState.Connected) return@launch
+            reconnectJob?.cancel()
+            policy.resetBackoff()
+            open()
+        }
+    }
+
+    /** Default network lost: drop the socket so the normal failure → reconnect path runs. */
+    fun onNetworkLost() {
+        scope.launch(conn) { socket?.cancel() }
     }
 
     fun submitPin(pin: String) {
