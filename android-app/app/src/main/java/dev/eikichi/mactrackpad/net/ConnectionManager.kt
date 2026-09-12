@@ -93,6 +93,7 @@ class ConnectionManager(
     private var udp: UdpChannel? = null
     private var udpEnabled = true
     private var udpSid: String? = null
+    private var udpJob: Job? = null
     // ---
 
     private val coalescer = MoveCoalescer()
@@ -211,18 +212,19 @@ class ConnectionManager(
         startUdp()
     }
 
-    /** Runs on [conn]: closes any existing UDP channel and, if enabled, probes a fresh one. */
+    /** Runs on [conn]: closes any existing UDP channel/probe and, if enabled, starts a fresh probe. */
     private fun startUdp() {
+        udpJob?.cancel()
         udp?.close(); udp = null
         _udpActive.value = false
         val sid = udpSid
         val (host, port, _) = target ?: return
         if (udpEnabled && sid != null) {
-            scope.launch(conn) {
+            udpJob = scope.launch(conn) {
                 val ch = withContext(Dispatchers.IO) { runCatching { UdpChannel(host, port, sid) }.getOrNull() }
                     ?: return@launch
                 val ok = ch.probe(1000)
-                if (_state.value is ConnectionState.Connected && udpSid == sid && udpEnabled) {
+                if (udp == null && _state.value is ConnectionState.Connected && udpSid == sid && udpEnabled) {
                     if (ok) { udp = ch; _udpActive.value = true } else ch.close()
                 } else ch.close()
             }
@@ -231,7 +233,7 @@ class ConnectionManager(
 
     /** Runs on [conn]; only ever reached for the socket that is still current. */
     private fun closed(reason: String?) {
-        flushJob?.cancel(); pingJob?.cancel()
+        flushJob?.cancel(); pingJob?.cancel(); udpJob?.cancel()
         socket = null
         udp?.close(); udp = null; udpSid = null; _udpActive.value = false
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
@@ -243,8 +245,8 @@ class ConnectionManager(
         scope.launch(conn) {
             udpEnabled = enabled
             if (!enabled) {
-                udp?.close(); udp = null; _udpActive.value = false
-            } else if (_state.value is ConnectionState.Connected && udp == null) {
+                udpJob?.cancel(); udp?.close(); udp = null; _udpActive.value = false
+            } else if (_state.value is ConnectionState.Connected && udp == null && udpJob?.isActive != true) {
                 startUdp()
             }
         }
