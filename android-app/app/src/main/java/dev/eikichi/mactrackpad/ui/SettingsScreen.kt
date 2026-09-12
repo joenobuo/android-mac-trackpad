@@ -109,7 +109,7 @@ fun SettingsScreen(
                 }
             }
             SettingsGroup("接続") {
-                SettingSwitch(Icons.Outlined.Bolt, "移動を UDP で送る", "低遅延。通らない環境では自動で TCP に戻ります", settings.udpMove) {
+                SettingSwitch(Icons.Outlined.Bolt, "移動とスクロールを UDP で送る", "低遅延。応答が無ければ自動で TCP に戻り、復活すれば UDP に戻ります", settings.udpMove) {
                     v -> onUpdate { it.copy(udpMove = v) }
                 }
             }

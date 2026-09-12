@@ -1,38 +1,60 @@
 package dev.eikichi.mactrackpad.net
 
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import java.io.Closeable
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.net.SocketTimeoutException
 
-/** One UDP socket to the Mac for the `mv` fast path. `probe` must succeed before `sendMv` is used. */
-class UdpChannel(host: String, private val port: Int, private val sid: String) : Closeable {
+/**
+ * One UDP socket to the Mac for the `mv`/`scr` fast path, for the lifetime of a single `ready`
+ * connection. A single receive-loop coroutine reads pongs until [close] ends it (by closing the
+ * socket, which unblocks the pending `receive` with a `SocketException`).
+ */
+class UdpChannel(
+    host: String,
+    private val port: Int,
+    private val sid: String,
+    scope: CoroutineScope,
+    onPong: () -> Unit,
+) : Closeable {
     companion object { private const val TAG = "Udp" }
     private val addr: InetAddress = InetAddress.getByName(host)
     private val socket = DatagramSocket()
 
-    suspend fun probe(timeoutMs: Long): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val ping = UdpCodec.ping(sid)
-            socket.soTimeout = timeoutMs.toInt()
-            socket.send(DatagramPacket(ping, ping.size, addr, port))
-            val buf = ByteArray(256)
-            val pkt = DatagramPacket(buf, buf.size)
-            socket.receive(pkt)
-            UdpCodec.isPong(buf, pkt.length)
-        }.getOrElse { e ->
-            if (e !is SocketTimeoutException) Log.w(TAG, "probe failed: ${e.message}")
-            false
+    init {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val buf = ByteArray(256)
+                val pkt = DatagramPacket(buf, buf.size)
+                while (true) {
+                    socket.receive(pkt)
+                    if (UdpCodec.isPong(buf, pkt.length)) onPong()
+                }
+            }
         }
+    }
+
+    fun sendPing() {
+        runCatching {
+            val b = UdpCodec.ping(sid)
+            socket.send(DatagramPacket(b, b.size, addr, port))
+        }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
     }
 
     fun sendMv(dx: Float, dy: Float) {
         runCatching {
             val b = UdpCodec.mv(sid, dx, dy)
+            socket.send(DatagramPacket(b, b.size, addr, port))
+        }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
+    }
+
+    fun sendScr(dx: Float, dy: Float) {
+        runCatching {
+            val b = UdpCodec.scr(sid, dx, dy)
             socket.send(DatagramPacket(b, b.size, addr, port))
         }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
     }

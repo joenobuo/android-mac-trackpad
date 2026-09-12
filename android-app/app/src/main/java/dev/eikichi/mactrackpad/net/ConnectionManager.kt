@@ -60,6 +60,7 @@ class ConnectionManager(
     private val deviceName: String,
     injectedConn: CoroutineDispatcher? = null,
     private val resolveHost: (suspend (hostName: String) -> String?)? = null,
+    private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) {
     /** Owned (and closed by [shutdown]) only when the caller did not inject a dispatcher. */
     private val ownsDispatcher = injectedConn == null
@@ -95,6 +96,8 @@ class ConnectionManager(
     private var udpEnabled = true
     private var udpSid: String? = null
     private var udpJob: Job? = null
+    private val udpHealth = UdpHealth()
+    private var udpHeartbeat: Job? = null
     // ---
 
     private val coalescer = MoveCoalescer()
@@ -195,7 +198,7 @@ class ConnectionManager(
                 delay(FLUSH_MS)
                 coalescer.drain()?.let { (dx, dy) ->
                     val u = udp
-                    if (u != null) u.sendMv(dx, dy) else socket?.send(Wire.encode(Message.Mv(dx, dy)))
+                    if (u != null && _udpActive.value) u.sendMv(dx, dy) else socket?.send(Wire.encode(Message.Mv(dx, dy)))
                 }
             }
         }
@@ -213,29 +216,49 @@ class ConnectionManager(
         startUdp()
     }
 
-    /** Runs on [conn]: closes any existing UDP channel/probe and, if enabled, starts a fresh probe. */
+    /** Runs on [conn]: tears down any existing UDP channel/heartbeat and, if enabled, starts fresh. */
     private fun startUdp() {
+        udpHeartbeat?.cancel()
         udpJob?.cancel()
         udp?.close(); udp = null
+        udpHealth.reset()
         _udpActive.value = false
         val sid = udpSid
         val (host, port, _) = target ?: return
         if (udpEnabled && sid != null) {
             udpJob = scope.launch(conn) {
                 var ch: UdpChannel? = null
+                // Identity anchor for the stale-pong guard below: unlike [ch] (nulled once adopted,
+                // so `finally` won't close a channel we're keeping), this is never cleared, so a
+                // pong arriving after this channel is replaced/closed still compares correctly.
+                lateinit var thisChannel: UdpChannel
                 try {
                     withContext(Dispatchers.IO + NonCancellable) {
-                        ch = runCatching { UdpChannel(host, port, sid) }.getOrNull()
+                        ch = runCatching {
+                            UdpChannel(host, port, sid, scope) {
+                                scope.launch(conn) {
+                                    if (udp === thisChannel) {
+                                        udpHealth.onPong(clock())
+                                        _udpActive.value = udpHealth.active
+                                    }
+                                }
+                            }.also { thisChannel = it }
+                        }.getOrNull()
                     }
                     val channel = ch ?: return@launch
-                    val ok = channel.probe(1000)
-                    if (ok && udp == null && _state.value is ConnectionState.Connected && udpSid == sid && udpEnabled) {
+                    if (_state.value is ConnectionState.Connected && udpSid == sid && udpEnabled) {
                         udp = channel
                         ch = null            // adopted: don't close in finally
-                        _udpActive.value = true
+                        udpHeartbeat = scope.launch(conn) {
+                            while (isActive) {
+                                if (udpHealth.onTick(clock())) udp?.sendPing()
+                                _udpActive.value = udpHealth.active
+                                delay(500)
+                            }
+                        }
                     }
                 } finally {
-                    ch?.close()              // not adopted (probe failed, state changed, or cancelled at any point)
+                    ch?.close()              // not adopted (state changed, or cancelled at any point)
                 }
             }
         }
@@ -243,9 +266,9 @@ class ConnectionManager(
 
     /** Runs on [conn]; only ever reached for the socket that is still current. */
     private fun closed(reason: String?) {
-        flushJob?.cancel(); pingJob?.cancel(); udpJob?.cancel()
+        flushJob?.cancel(); pingJob?.cancel(); udpJob?.cancel(); udpHeartbeat?.cancel()
         socket = null
-        udp?.close(); udp = null; udpSid = null; _udpActive.value = false
+        udp?.close(); udp = null; udpSid = null; udpHealth.reset(); _udpActive.value = false
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
         if (!userDisconnected && target?.third != null) scheduleReconnect()
     }
@@ -255,7 +278,8 @@ class ConnectionManager(
         scope.launch(conn) {
             udpEnabled = enabled
             if (!enabled) {
-                udpJob?.cancel(); udp?.close(); udp = null; _udpActive.value = false
+                udpHeartbeat?.cancel(); udpJob?.cancel(); udp?.close(); udp = null
+                udpHealth.reset(); _udpActive.value = false
             } else if (_state.value is ConnectionState.Connected && udp == null && udpJob?.isActive != true) {
                 startUdp()
             }
@@ -288,7 +312,7 @@ class ConnectionManager(
     fun kick() {
         scope.launch(conn) {
             if (userDisconnected || target?.third == null) return@launch
-            if (_state.value is ConnectionState.Connected) return@launch
+            if (_state.value is ConnectionState.Connected) { udp?.sendPing(); return@launch }
             reconnectJob?.cancel()
             policy.resetBackoff()
             open()
@@ -308,7 +332,14 @@ class ConnectionManager(
 
     fun send(m: Message) {
         if (_state.value !is ConnectionState.Connected) return
-        scope.launch(conn) { socket?.send(Wire.encode(m)) }
+        scope.launch(conn) {
+            if (m is Message.Scr) {
+                val u = udp
+                if (u != null && _udpActive.value) u.sendScr(m.dx, m.dy) else socket?.send(Wire.encode(m))
+            } else {
+                socket?.send(Wire.encode(m))
+            }
+        }
     }
 
     /** Tear down for good: disconnect and release the dispatcher thread we created. */
