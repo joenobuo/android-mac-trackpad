@@ -15,8 +15,11 @@ import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.net.Discovery
 import dev.eikichi.mactrackpad.net.Pairing
 import dev.eikichi.mactrackpad.net.PairingRepository
+import dev.eikichi.mactrackpad.wake.WakeRunner
+import dev.eikichi.mactrackpad.wake.WakeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -35,6 +38,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private var autoConnectJob: Job? = null
+
+    val wakeState: StateFlow<WakeState> = WakeRunner.state
+
+    /** Wake the paired Mac; on success reconnect immediately instead of waiting for backoff. */
+    fun wake() {
+        WakeRunner.start(getApplication<Application>())
+    }
 
     private fun send(actions: List<VolumeAction>) {
         for (a in actions) when (a) {
@@ -82,6 +92,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // A live connection makes any pending auto-connect wait obsolete.
         viewModelScope.launch {
             connection.state.collect { if (it is ConnectionState.Connected) autoConnectJob?.cancel() }
+        }
+        viewModelScope.launch {
+            WakeRunner.state.collect {
+                if (it is WakeState.Success) {
+                    // Host may have been updated by rediscovery: re-read the stored pairing.
+                    repo.pairing.first()?.let { p -> connection.connect(p.host, p.port, p.token) }
+                }
+            }
         }
     }
 

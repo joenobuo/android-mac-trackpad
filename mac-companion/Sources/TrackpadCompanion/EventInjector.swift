@@ -67,6 +67,9 @@ final class EventInjector {
             } else {
                 NSLog("EventInjector: unresolvable key %@ mod %@", k, mod.joined(separator: ","))
             }
+        case .wakeDisplay:
+            position = nil
+            DisplayWaker.wake()
         default:
             handleMouse(msg)
         }
@@ -113,7 +116,7 @@ final class EventInjector {
                 ev.post(tap: .cghidEventTap)
             }
         default:
-            break // zoom/wakeDisplay arrive in later phases
+            break // zoom arrives in a later phase
         }
     }
 
