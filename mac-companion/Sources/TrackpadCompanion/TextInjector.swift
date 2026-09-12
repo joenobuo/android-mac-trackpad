@@ -20,7 +20,16 @@ enum TextInjectionMode: String, CaseIterable, Identifiable {
 ///  B. put the text on the pasteboard, press Cmd+V, restore the previous string contents.
 @MainActor
 final class TextInjector {
-    var mode: TextInjectionMode
+    var mode: TextInjectionMode {
+        didSet {
+            // Leaving .inputSource must not leave the Mac stuck on ABC. Route through
+            // restoreInputSourceNow() so an in-flight injection (see `injectionDepth`) defers
+            // the actual switch-back until it completes instead of losing it.
+            if oldValue == .inputSource && mode != .inputSource {
+                restoreInputSourceNow()
+            }
+        }
+    }
     /// Time to let the input source switch settle before posting text.
     static let switchSettleMs = 60
     /// Idle time after the last injection before the original input source is restored.
@@ -33,6 +42,12 @@ final class TextInjector {
     /// on restore rather than holding the object across the (implicit) actor boundary.
     private var savedSourceId: String?
     private var restoreTask: Task<Void, Never>?
+    /// Depth of `inject(text:)` calls currently suspended (e.g. awaiting `switchSettleMs`). While
+    /// this is > 0 a requested restore is deferred (`pendingRestore`) rather than applied
+    /// immediately, since another MainActor task (e.g. `releaseAll`, or a mode change) could run
+    /// during that suspension and would otherwise race with the in-flight switch.
+    private var injectionDepth = 0
+    private var pendingRestore = false
 
     init(mode: TextInjectionMode) { self.mode = mode }
 
@@ -52,7 +67,15 @@ final class TextInjector {
     func inject(text: String) async {
         let segments = TextSegmenter.segments(text)
         guard !segments.isEmpty else { return }
-        switch mode {
+        let activeMode = mode
+        injectionDepth += 1
+        defer {
+            injectionDepth -= 1
+            if injectionDepth == 0 && pendingRestore {
+                performRestoreNow()
+            }
+        }
+        switch activeMode {
         case .inputSource: await injectViaInputSource(segments)
         case .clipboard: await injectViaClipboard(segments)
         }
@@ -88,10 +111,12 @@ final class TextInjector {
         return nil
     }
 
-    private static func isAsciiLayout(_ src: TISInputSource) -> Bool {
-        guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceType) else { return false }
-        let type = Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
-        return type == (kTISTypeKeyboardLayout as String)
+    /// `kTISPropertyInputSourceType` is `kTISTypeKeyboardLayout` for every keyboard layout,
+    /// including non-ASCII ones (Russian, Greek, ...), so it can't tell us whether typing Latin
+    /// text through it will work. Check `kTISPropertyInputSourceIsASCIICapable` instead.
+    private static func isASCIICapable(_ src: TISInputSource) -> Bool {
+        guard let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceIsASCIICapable) else { return false }
+        return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(ptr).takeUnretainedValue())
     }
 
     private static func sourceId(_ src: TISInputSource) -> String? {
@@ -102,9 +127,11 @@ final class TextInjector {
     private func injectViaInputSource(_ segments: [TextSegment]) async {
         restoreTask?.cancel()
         restoreTask = nil
-        if savedSourceId == nil,
+        // Don't start a fresh switch-away while a restore is pending (e.g. the mode was just
+        // changed away from .inputSource by an injection still in flight) — let that restore win.
+        if savedSourceId == nil, !pendingRestore,
            let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-           !Self.isAsciiLayout(current),
+           !Self.isASCIICapable(current),
            let abc = Self.abcSource() {
             savedSourceId = Self.sourceId(current)
             TISSelectInputSource(abc)
@@ -128,9 +155,21 @@ final class TextInjector {
         }
     }
 
+    /// Requests an immediate restore of the saved input source. If an `inject(text:)` call is
+    /// currently suspended (e.g. inside `switchSettleMs`), the restore is deferred until it
+    /// finishes instead of racing with it — see `injectionDepth`/`pendingRestore` in `inject`.
     func restoreInputSourceNow() {
+        guard injectionDepth == 0 else {
+            pendingRestore = true
+            return
+        }
+        performRestoreNow()
+    }
+
+    private func performRestoreNow() {
         restoreTask?.cancel()
         restoreTask = nil
+        pendingRestore = false
         if let id = savedSourceId, let s = Self.findSource(id: id) { TISSelectInputSource(s) }
         savedSourceId = nil
     }
