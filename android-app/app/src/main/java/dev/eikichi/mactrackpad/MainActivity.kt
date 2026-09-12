@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
                     val pairing by vm.pairing.collectAsStateWithLifecycle()
                     val state by vm.connection.state.collectAsStateWithLifecycle()
                     val services by vm.discovery.services.collectAsStateWithLifecycle()
+                    val wakeState by vm.wakeState.collectAsStateWithLifecycle()
                     val p = pairing
                     if (p == null) {
                         PairingScreen(
@@ -45,6 +46,8 @@ class MainActivity : ComponentActivity() {
                             onSend = vm.connection::send,
                             onUnpair = vm::unpair,
                             suppressTaps = vm.suppressTaps,
+                            wakeState = wakeState,
+                            onWake = vm::wake,
                         )
                     }
                 }

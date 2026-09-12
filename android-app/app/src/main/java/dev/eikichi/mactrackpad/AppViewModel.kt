@@ -15,8 +15,13 @@ import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.net.Discovery
 import dev.eikichi.mactrackpad.net.Pairing
 import dev.eikichi.mactrackpad.net.PairingRepository
+import dev.eikichi.mactrackpad.wake.WakeResult
+import dev.eikichi.mactrackpad.wake.Waker
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -35,6 +40,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private var autoConnectJob: Job? = null
+
+    private val _wakeState = MutableStateFlow<WakeState>(WakeState.Idle)
+    val wakeState: StateFlow<WakeState> = _wakeState
+    private var wakeJob: Job? = null
+
+    /** Wake the paired Mac; on success reconnect immediately instead of waiting for backoff. */
+    fun wake() {
+        if (wakeJob?.isActive == true) return
+        wakeJob = viewModelScope.launch {
+            _wakeState.value = WakeState.Working(0)
+            val r = Waker(getApplication<Application>()).wake { ms -> _wakeState.value = WakeState.Working((ms / 1000).toInt()) }
+            when (r) {
+                is WakeResult.Success -> {
+                    _wakeState.value = WakeState.Success
+                    // Host may have been updated by rediscovery: re-read the stored pairing.
+                    repo.pairing.first()?.let { p -> connection.connect(p.host, p.port, p.token) }
+                }
+                is WakeResult.Failed -> _wakeState.value = WakeState.Failed(r.message)
+            }
+            delay(4000)
+            _wakeState.value = WakeState.Idle
+        }
+    }
 
     private fun send(actions: List<VolumeAction>) {
         for (a in actions) when (a) {
@@ -95,4 +123,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         discovery.stop()
         connection.shutdown()
     }
+}
+
+sealed interface WakeState {
+    data object Idle : WakeState
+    data class Working(val elapsedSec: Int) : WakeState
+    data object Success : WakeState
+    data class Failed(val message: String) : WakeState
 }

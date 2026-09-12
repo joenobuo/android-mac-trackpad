@@ -37,6 +37,7 @@ import dev.eikichi.mactrackpad.gesture.ScrollInertia
 import dev.eikichi.mactrackpad.gesture.TrackpadAction
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.protocol.Message
+import dev.eikichi.mactrackpad.WakeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -50,6 +51,8 @@ fun TrackpadScreen(
     onSend: (Message) -> Unit,
     onUnpair: () -> Unit,
     suppressTaps: Boolean = false,
+    wakeState: WakeState = WakeState.Idle,
+    onWake: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -72,13 +75,19 @@ fun TrackpadScreen(
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(
-                when (state) {
-                    is ConnectionState.Connected -> "● $hostName"
-                    is ConnectionState.Connecting -> "○ 接続中…"
+                when {
+                    wakeState is WakeState.Working -> "⏻ 起こしています… ${wakeState.elapsedSec}s"
+                    wakeState is WakeState.Success -> "⏻ 起きました。接続中…"
+                    wakeState is WakeState.Failed -> "⏻ ${wakeState.message}"
+                    state is ConnectionState.Connected -> "● $hostName"
+                    state is ConnectionState.Connecting -> "○ 接続中…"
                     else -> "○ 未接続（再接続中）"
                 },
                 modifier = Modifier.weight(1f),
             )
+            if (state !is ConnectionState.Connected) {
+                TextButton(onClick = onWake, enabled = wakeState !is WakeState.Working) { Text("Macを起こす") }
+            }
             IconButton(onClick = { keyboardOpen = !keyboardOpen }) {
                 Icon(Icons.Default.Keyboard, contentDescription = "キーボード")
             }
