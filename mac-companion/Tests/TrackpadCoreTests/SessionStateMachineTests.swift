@@ -37,8 +37,14 @@ final class SessionStateMachineTests: XCTestCase {
         var sm = make()
         XCTAssertEqual(sm.handle(.received(.hello(v: 1, deviceId: "d", name: "n", token: "tok"))),
                        [.authenticate(deviceId: "d", token: "tok")])
-        XCTAssertEqual(sm.handle(.authSucceeded), [.send(.ready(hostName: "Mac Studio"))])
+        XCTAssertEqual(sm.handle(.authSucceeded), [.send(.ready(hostName: "Mac Studio", udpSid: nil))])
         XCTAssertEqual(sm.state, .authenticated(deviceId: "d"))
+    }
+
+    func testReadyCarriesUdpSidWhenConfigured() {
+        var sm = SessionStateMachine(hostName: "Mac Studio", macAddr: "aa:bb:cc:dd:ee:ff", udpSid: "sid1")
+        _ = sm.handle(.received(.hello(v: 1, deviceId: "d", name: "n", token: "t")))
+        XCTAssertEqual(sm.handle(.authSucceeded), [.send(.ready(hostName: "Mac Studio", udpSid: "sid1"))])
     }
 
     func testBadTokenCloses() {

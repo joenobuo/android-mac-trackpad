@@ -31,11 +31,13 @@ public struct SessionStateMachine: Sendable {
     public private(set) var state: SessionState = .awaitingHello
     private let hostName: String
     private let macAddr: String
+    private let udpSid: String?
     private var pendingAuth = false
 
-    public init(hostName: String, macAddr: String) {
+    public init(hostName: String, macAddr: String, udpSid: String? = nil) {
         self.hostName = hostName
         self.macAddr = macAddr
+        self.udpSid = udpSid
     }
 
     private mutating func fail(_ code: String, _ msg: String) -> [SessionEffect] {
@@ -79,7 +81,7 @@ public struct SessionStateMachine: Sendable {
 
         case (.authenticated, .authSucceeded):
             pendingAuth = false
-            return [.send(.ready(hostName: hostName))]
+            return [.send(.ready(hostName: hostName, udpSid: udpSid))]
         case (.authenticated, .authFailed):
             return fail("badToken", "unknown device or token")
         case (.authenticated, .received(let msg)) where !pendingAuth:

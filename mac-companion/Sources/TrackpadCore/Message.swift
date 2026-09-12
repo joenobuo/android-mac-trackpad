@@ -8,7 +8,7 @@ public enum Message: Equatable, Sendable {
     case pairPin
     case pair(pin: String)
     case paired(token: String, macAddr: String, hostName: String)
-    case ready(hostName: String)
+    case ready(hostName: String, udpSid: String?)
     case err(code: String, msg: String)
     case mv(dx: Double, dy: Double)
     case btn(button: MouseButton, state: ButtonState)
@@ -24,7 +24,7 @@ public enum Message: Equatable, Sendable {
     public struct DecodingFailure: Error, Equatable { public let type: String }
 
     private enum Keys: String, CodingKey {
-        case t, v, deviceId, name, token, pin, macAddr, hostName, code, msg, dx, dy, b, s, n, k, mod
+        case t, v, deviceId, name, token, pin, macAddr, hostName, udpSid, code, msg, dx, dy, b, s, n, k, mod
     }
 
     public static func decode(_ data: Data) throws -> Message {
@@ -52,7 +52,8 @@ extension Message: Codable {
             self = .paired(token: try c.decode(String.self, forKey: .token),
                            macAddr: try c.decode(String.self, forKey: .macAddr),
                            hostName: try c.decode(String.self, forKey: .hostName))
-        case "ready": self = .ready(hostName: try c.decode(String.self, forKey: .hostName))
+        case "ready": self = .ready(hostName: try c.decode(String.self, forKey: .hostName),
+                                     udpSid: try c.decodeIfPresent(String.self, forKey: .udpSid))
         case "err": self = .err(code: try c.decode(String.self, forKey: .code), msg: try c.decode(String.self, forKey: .msg))
         case "mv": self = .mv(dx: try c.decode(Double.self, forKey: .dx), dy: try c.decode(Double.self, forKey: .dy))
         case "btn": self = .btn(button: try c.decode(MouseButton.self, forKey: .b), state: try c.decode(ButtonState.self, forKey: .s))
@@ -80,7 +81,9 @@ extension Message: Codable {
         case let .paired(token, macAddr, hostName):
             try c.encode("paired", forKey: .t); try c.encode(token, forKey: .token)
             try c.encode(macAddr, forKey: .macAddr); try c.encode(hostName, forKey: .hostName)
-        case let .ready(hostName): try c.encode("ready", forKey: .t); try c.encode(hostName, forKey: .hostName)
+        case let .ready(hostName, udpSid):
+            try c.encode("ready", forKey: .t); try c.encode(hostName, forKey: .hostName)
+            try c.encodeIfPresent(udpSid, forKey: .udpSid)
         case let .err(code, msg): try c.encode("err", forKey: .t); try c.encode(code, forKey: .code); try c.encode(msg, forKey: .msg)
         case let .mv(dx, dy): try c.encode("mv", forKey: .t); try c.encode(dx, forKey: .dx); try c.encode(dy, forKey: .dy)
         case let .btn(b, s): try c.encode("btn", forKey: .t); try c.encode(b, forKey: .b); try c.encode(s, forKey: .s)
