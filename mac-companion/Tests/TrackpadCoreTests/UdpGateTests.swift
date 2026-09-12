@@ -9,6 +9,11 @@ final class UdpGateTests: XCTestCase {
         XCTAssertEqual(UdpGate.classify(d, isValidSid: ok), .inject(.mv(dx: 1.5, dy: -0.5)))
     }
 
+    func testScrWithValidSidIsInjected() {
+        let d = Data(#"{"t":"scr","dx":-2,"dy":7.5,"sid":"good"}"#.utf8)
+        XCTAssertEqual(UdpGate.classify(d, isValidSid: ok), .inject(.scr(dx: -2, dy: 7.5)))
+    }
+
     func testPingWithValidSidIsPong() {
         XCTAssertEqual(UdpGate.classify(Data(#"{"t":"ping","sid":"good"}"#.utf8), isValidSid: ok), .pong)
     }

@@ -14,7 +14,7 @@ public enum UdpGate {
               let msg = try? Message.decode(data) else { return .drop }
         switch msg {
         case .ping: return .pong
-        case .mv: return .inject(msg)
+        case .mv, .scr: return .inject(msg)
         default: return .drop
         }
     }
