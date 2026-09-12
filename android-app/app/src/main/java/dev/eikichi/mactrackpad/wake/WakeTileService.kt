@@ -8,15 +8,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/** Quick-settings tile "Macを起こす": runs the same wake procedure as the in-app button. */
+/** Quick-settings tile "Macを起こす": observes the process-wide [WakeRunner] so the wake survives
+ * the tile being unbound/destroyed when the quick-settings panel closes. */
 class WakeTileService : TileService() {
     companion object { private const val LABEL = "Macを起こす" }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var job: Job? = null
+    private var collectJob: Job? = null
 
     private fun show(label: String, state: Int) {
         val t = qsTile ?: return
@@ -25,28 +25,32 @@ class WakeTileService : TileService() {
         t.updateTile()
     }
 
+    private suspend fun render(state: WakeState) {
+        when (state) {
+            is WakeState.Working -> show("起こしています… ${state.elapsedSec}s", Tile.STATE_ACTIVE)
+            is WakeState.Success -> show("起きました", Tile.STATE_ACTIVE)
+            is WakeState.Failed -> show("失敗: ${state.message.take(12)}…", Tile.STATE_INACTIVE)
+            is WakeState.Idle -> {
+                val paired = PairingRepository(applicationContext).pairing.first() != null
+                show(LABEL, if (paired) Tile.STATE_INACTIVE else Tile.STATE_UNAVAILABLE)
+            }
+        }
+    }
+
     override fun onStartListening() {
         super.onStartListening()
-        if (job?.isActive == true) return
-        scope.launch {
-            val paired = PairingRepository(applicationContext).pairing.first() != null
-            show(LABEL, if (paired) Tile.STATE_INACTIVE else Tile.STATE_UNAVAILABLE)
-        }
+        collectJob?.cancel()
+        collectJob = scope.launch { WakeRunner.state.collect { render(it) } }
+    }
+
+    override fun onStopListening() {
+        collectJob?.cancel()
+        super.onStopListening()
     }
 
     override fun onClick() {
         super.onClick()
-        if (job?.isActive == true) return
-        job = scope.launch {
-            show("起こしています…", Tile.STATE_ACTIVE)
-            val r = Waker(applicationContext).wake { ms -> show("起こしています… ${ms / 1000}s", Tile.STATE_ACTIVE) }
-            when (r) {
-                is WakeResult.Success -> show("起きました", Tile.STATE_ACTIVE)
-                is WakeResult.Failed -> show("失敗: ${r.message.take(12)}…", Tile.STATE_INACTIVE)
-            }
-            delay(4000)
-            show(LABEL, Tile.STATE_INACTIVE)
-        }
+        WakeRunner.start(applicationContext)
     }
 
     override fun onDestroy() {

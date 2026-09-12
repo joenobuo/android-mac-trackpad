@@ -37,7 +37,7 @@ import dev.eikichi.mactrackpad.gesture.ScrollInertia
 import dev.eikichi.mactrackpad.gesture.TrackpadAction
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.protocol.Message
-import dev.eikichi.mactrackpad.WakeState
+import dev.eikichi.mactrackpad.wake.WakeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
