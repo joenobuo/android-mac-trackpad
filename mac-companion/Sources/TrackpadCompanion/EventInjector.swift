@@ -5,6 +5,7 @@ import TrackpadCore
 @MainActor
 final class EventInjector {
     private var math: PointerMath
+    private let text: TextInjector
     private var leftDown = false
     private var rightDown = false
     /// Locally tracked cursor position. The HID cursor lags posted events at 125 Hz, so re-reading
@@ -12,9 +13,13 @@ final class EventInjector {
     /// boundary makes a physical mouse move plausible.
     private var position: CGPoint?
 
-    init(accelerationEnabled: Bool) { math = PointerMath(accelerationEnabled: accelerationEnabled) }
+    init(accelerationEnabled: Bool, textMode: TextInjectionMode) {
+        math = PointerMath(accelerationEnabled: accelerationEnabled)
+        text = TextInjector(mode: textMode)
+    }
 
     func setAcceleration(_ on: Bool) { math.accelerationEnabled = on }
+    func setTextInjectionMode(_ m: TextInjectionMode) { text.mode = m }
 
     private var cursor: CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
@@ -42,7 +47,26 @@ final class EventInjector {
         ev.post(tap: .cghidEventTap)
     }
 
-    func handle(_ msg: Message) {
+    func handle(_ msg: Message) async {
+        switch msg {
+        case let .txt(s):
+            await text.inject(text: s)
+        case let .key(k, mod):
+            // A bare single character is injected as text so it lands regardless of the Mac's IME state.
+            if mod.isEmpty, k.count == 1 {
+                await text.inject(text: k)
+            } else if let stroke = KeyMap.resolve(k: k, mod: mod) {
+                text.press(stroke)
+            } else {
+                NSLog("EventInjector: unresolvable key %@ mod %@", k, mod.joined(separator: ","))
+            }
+        default:
+            handleMouse(msg)
+        }
+    }
+
+    /// Mouse/scroll injection (synchronous; also used by `releaseAll`).
+    private func handleMouse(_ msg: Message) {
         switch msg {
         case let .mv(dx, dy):
             let d = math.step(dx: dx, dy: dy)
@@ -82,15 +106,16 @@ final class EventInjector {
                 ev.post(tap: .cghidEventTap)
             }
         default:
-            break // zoom/txt/key/wakeDisplay arrive in later phases
+            break // zoom/wakeDisplay arrive in later phases
         }
     }
 
     /// Release any held buttons (called when a session drops).
     func releaseAll() {
-        if leftDown { handle(.btn(button: .left, state: .up)) }
-        if rightDown { handle(.btn(button: .right, state: .up)) }
+        if leftDown { handleMouse(.btn(button: .left, state: .up)) }
+        if rightDown { handleMouse(.btn(button: .right, state: .up)) }
         position = nil
+        text.restoreInputSourceNow()
     }
 }
 

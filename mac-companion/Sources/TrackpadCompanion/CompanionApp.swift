@@ -9,6 +9,7 @@ struct CompanionApp: App {
         MenuBarExtra("MacTrackpad", systemImage: "hand.point.up.left") {
             MenuContent(state: delegate.state)
                 .onChange(of: delegate.state.accelerationEnabled) { _, on in delegate.server?.setAcceleration(on) }
+                .onChange(of: delegate.state.textInjectionMode) { _, m in delegate.server?.setTextInjectionMode(m) }
         }
     }
 }
@@ -39,6 +40,9 @@ struct MenuContent: View {
         if let pin = state.pin { Text("ペアリング PIN: \(pin)").font(.title2.monospacedDigit()) }
         Divider()
         Toggle("カーソル加速", isOn: $state.accelerationEnabled)
+        Picker("テキスト注入", selection: $state.textInjectionMode) {
+            ForEach(TextInjectionMode.allCases) { m in Text(m.label).tag(m) }
+        }
         Divider()
         if state.devices.isEmpty {
             Text("ペアリング済み端末なし")

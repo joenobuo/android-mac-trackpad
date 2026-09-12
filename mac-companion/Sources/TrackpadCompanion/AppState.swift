@@ -10,6 +10,10 @@ final class AppState: ObservableObject {
     @Published var accelerationEnabled: Bool = UserDefaults.standard.object(forKey: "accelerationEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(accelerationEnabled, forKey: "accelerationEnabled") }
     }
+    @Published var textInjectionMode: TextInjectionMode =
+        TextInjectionMode(rawValue: UserDefaults.standard.string(forKey: "textInjectionMode") ?? "") ?? .inputSource {
+        didSet { UserDefaults.standard.set(textInjectionMode.rawValue, forKey: "textInjectionMode") }
+    }
 
     let pairingStore = PairingStore(persistence: FilePersistence(url: FilePersistence.defaultURL))
     let hostName = Host.current().localizedName ?? "Mac"
