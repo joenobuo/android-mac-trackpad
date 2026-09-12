@@ -65,6 +65,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val wakeState: StateFlow<WakeState> = WakeRunner.state
+    val udpActive: StateFlow<Boolean> = connection.udpActive
 
     /** Wake the paired Mac; on success reconnect immediately instead of waiting for backoff. */
     fun wake() {
@@ -123,6 +124,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             settings.collect {
                 volumeMapper.upButton = if (it.volumeSwap) "r" else "l"
                 volumeMapper.downButton = if (it.volumeSwap) "l" else "r"
+                connection.setUdpEnabled(it.udpMove)
             }
         }
         viewModelScope.launch {

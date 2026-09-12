@@ -5,6 +5,7 @@ import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.protocol.Wire
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -88,9 +90,15 @@ class ConnectionManager(
     private var missedPongs = 0
     private val policy = ReconnectPolicy()
     private var userDisconnected = false
+    private var udp: UdpChannel? = null
+    private var udpEnabled = true
+    private var udpSid: String? = null
     // ---
 
     private val coalescer = MoveCoalescer()
+
+    private val _udpActive = MutableStateFlow(false)
+    val udpActive: StateFlow<Boolean> = _udpActive
 
     fun connect(host: String, port: Int, token: String?) {
         scope.launch(conn) {
@@ -155,7 +163,7 @@ class ConnectionManager(
                 target = Triple(host, port, msg.token)
                 onReady(msg.hostName)
             }
-            is Message.Ready -> onReady(msg.hostName)
+            is Message.Ready -> { udpSid = msg.udpSid; onReady(msg.hostName) }
             is Message.Err -> {
                 // badToken: the stored pairing is worthless, drop it. badVersion / protocol: retrying
                 // cannot help, so stop reconnecting but keep the pairing for a later app version.
@@ -183,7 +191,10 @@ class ConnectionManager(
         flushJob = scope.launch(conn) {
             while (isActive) {
                 delay(FLUSH_MS)
-                coalescer.drain()?.let { (dx, dy) -> socket?.send(Wire.encode(Message.Mv(dx, dy))) }
+                coalescer.drain()?.let { (dx, dy) ->
+                    val u = udp
+                    if (u != null) u.sendMv(dx, dy) else socket?.send(Wire.encode(Message.Mv(dx, dy)))
+                }
             }
         }
         pingJob?.cancel()
@@ -197,14 +208,46 @@ class ConnectionManager(
                 socket?.send(Wire.encode(Message.Ping))
             }
         }
+        startUdp()
+    }
+
+    /** Runs on [conn]: closes any existing UDP channel and, if enabled, probes a fresh one. */
+    private fun startUdp() {
+        udp?.close(); udp = null
+        _udpActive.value = false
+        val sid = udpSid
+        val (host, port, _) = target ?: return
+        if (udpEnabled && sid != null) {
+            scope.launch(conn) {
+                val ch = withContext(Dispatchers.IO) { runCatching { UdpChannel(host, port, sid) }.getOrNull() }
+                    ?: return@launch
+                val ok = ch.probe(1000)
+                if (_state.value is ConnectionState.Connected && udpSid == sid && udpEnabled) {
+                    if (ok) { udp = ch; _udpActive.value = true } else ch.close()
+                } else ch.close()
+            }
+        }
     }
 
     /** Runs on [conn]; only ever reached for the socket that is still current. */
     private fun closed(reason: String?) {
         flushJob?.cancel(); pingJob?.cancel()
         socket = null
+        udp?.close(); udp = null; udpSid = null; _udpActive.value = false
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
         if (!userDisconnected && target?.third != null) scheduleReconnect()
+    }
+
+    /** Toggles the UDP fast path at runtime; hops onto [conn]. */
+    fun setUdpEnabled(enabled: Boolean) {
+        scope.launch(conn) {
+            udpEnabled = enabled
+            if (!enabled) {
+                udp?.close(); udp = null; _udpActive.value = false
+            } else if (_state.value is ConnectionState.Connected && udp == null) {
+                startUdp()
+            }
+        }
     }
 
     private fun scheduleReconnect() {

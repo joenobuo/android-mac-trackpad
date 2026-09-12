@@ -58,6 +58,7 @@ fun TrackpadScreen(
     textSendMode: SendMode = SendMode.LIVE,
     onTextSendModeChange: (SendMode) -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    udpActive: Boolean = false,
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -85,7 +86,7 @@ fun TrackpadScreen(
                     wakeState is WakeState.Working -> "⏻ 起こしています… ${wakeState.elapsedSec}s"
                     wakeState is WakeState.Success -> "⏻ 起きました。接続中…"
                     wakeState is WakeState.Failed -> "⏻ ${wakeState.message}"
-                    state is ConnectionState.Connected -> "● $hostName"
+                    state is ConnectionState.Connected -> "● $hostName" + if (udpActive) " · UDP" else ""
                     state is ConnectionState.Connecting -> "○ 接続中…"
                     else -> "○ 未接続（再接続中）"
                 },
