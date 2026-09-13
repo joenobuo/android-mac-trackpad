@@ -20,6 +20,8 @@ data class Settings(
     val volumeSwap: Boolean = false,
     val textSendMode: String = "LIVE",
     val udpMove: Boolean = true,
+    val railSide: String = "RIGHT",
+    val volumeMode: String = "MOUSE",
 ) {
     companion object {
         const val SENSITIVITY_MIN = 0.5f
@@ -35,12 +37,16 @@ class SettingsRepository(private val context: Context) {
         val volumeSwap = booleanPreferencesKey("volumeSwap")
         val textSendMode = stringPreferencesKey("textSendMode")
         val udpMove = booleanPreferencesKey("udpMove")
+        val railSide = stringPreferencesKey("railSide")
+        val volumeMode = stringPreferencesKey("volumeMode")
     }
 
     /** Reads all persisted keys, applying [Settings]'s defaults and coercing untrusted values. */
     private fun Preferences.toSettings(): Settings {
         val defaults = Settings()
         val rawMode = this[K.textSendMode] ?: defaults.textSendMode
+        val rawSide = this[K.railSide] ?: defaults.railSide
+        val rawVolume = this[K.volumeMode] ?: defaults.volumeMode
         return Settings(
             sensitivity = (this[K.sensitivity] ?: defaults.sensitivity)
                 .coerceIn(Settings.SENSITIVITY_MIN, Settings.SENSITIVITY_MAX),
@@ -49,6 +55,8 @@ class SettingsRepository(private val context: Context) {
             volumeSwap = this[K.volumeSwap] ?: defaults.volumeSwap,
             textSendMode = if (rawMode == "LIVE" || rawMode == "BATCH") rawMode else "LIVE",
             udpMove = this[K.udpMove] ?: defaults.udpMove,
+            railSide = if (rawSide == "RIGHT" || rawSide == "LEFT") rawSide else "RIGHT",
+            volumeMode = if (rawVolume == "MOUSE" || rawVolume == "APP_SWITCH") rawVolume else "MOUSE",
         )
     }
 
@@ -64,6 +72,8 @@ class SettingsRepository(private val context: Context) {
             p[K.volumeSwap] = s.volumeSwap
             p[K.textSendMode] = s.textSendMode
             p[K.udpMove] = s.udpMove
+            p[K.railSide] = s.railSide
+            p[K.volumeMode] = s.volumeMode
         }
     }
 }

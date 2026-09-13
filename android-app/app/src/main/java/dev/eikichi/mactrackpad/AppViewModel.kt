@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.eikichi.mactrackpad.gesture.VolumeAction
 import dev.eikichi.mactrackpad.gesture.VolumeButtonMapper
+import dev.eikichi.mactrackpad.gesture.VolumeMode
 import dev.eikichi.mactrackpad.net.ConnectionManager
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.net.HostResolver
@@ -28,6 +29,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -49,6 +53,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val networkMonitor = NetworkMonitor(app) { up -> if (up) connection.kick() else connection.onNetworkLost() }
 
     val volumeMapper = VolumeButtonMapper()
+
+    /** Emitted when the window loses focus so the trackpad screen releases held modifiers. */
+    private val _holdReleaseRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val holdReleaseRequests: SharedFlow<Unit> = _holdReleaseRequests.asSharedFlow()
 
     /** True while a volume button is held; disables finger taps so a drag/select can start. */
     var suppressTaps by mutableStateOf(false)
@@ -77,6 +85,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun send(actions: List<VolumeAction>) {
         for (a in actions) when (a) {
             is VolumeAction.Button -> connection.send(Message.Btn(a.button, if (a.down) "d" else "u"))
+            is VolumeAction.Shortcut -> connection.send(a.message)
         }
     }
 
@@ -97,6 +106,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun onVolumeFocusLost() {
         send(volumeMapper.onFocusLost())
         suppressTaps = false
+        _holdReleaseRequests.tryEmit(Unit)
     }
 
     /**
@@ -126,6 +136,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             settings.collect {
                 volumeMapper.upButton = if (it.volumeSwap) "r" else "l"
                 volumeMapper.downButton = if (it.volumeSwap) "l" else "r"
+                volumeMapper.mode = runCatching { VolumeMode.valueOf(it.volumeMode) }.getOrDefault(VolumeMode.MOUSE)
             }
         }
         viewModelScope.launch {
