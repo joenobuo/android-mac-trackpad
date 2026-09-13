@@ -4,7 +4,7 @@ import XCTest
 final class MessageTests: XCTestCase {
     func testDecodesEveryFixtureAndRoundTrips() throws {
         let names = try Fixtures.allNames()
-        XCTAssertEqual(names.count, 18)
+        XCTAssertEqual(names.count, 20)
         for name in names {
             let data = try Fixtures.load(name)
             let msg = try Message.decode(data)
@@ -46,5 +46,10 @@ final class MessageTests: XCTestCase {
 
     func testUdpMvFixtureDecodesIgnoringSid() throws {
         XCTAssertEqual(try Message.decode(try Fixtures.load("udp_mv")), .mv(dx: 1.5, dy: -0.5))
+    }
+
+    func testModDecodes() throws {
+        XCTAssertEqual(try Message.decode(try Fixtures.load("mod_down")), .mod(m: "cmd", state: .down))
+        XCTAssertEqual(try Message.decode(try Fixtures.load("mod_up")), .mod(m: "shift", state: .up))
     }
 }

@@ -71,6 +71,7 @@ final class SessionStateMachineTests: XCTestCase {
         _ = sm.handle(.authSucceeded)
         XCTAssertEqual(sm.handle(.received(.mv(dx: 1, dy: 2))), [.inject(.mv(dx: 1, dy: 2))])
         XCTAssertEqual(sm.handle(.received(.click(button: .left, count: 1))), [.inject(.click(button: .left, count: 1))])
+        XCTAssertEqual(sm.handle(.received(.mod(m: "cmd", state: .down))), [.inject(.mod(m: "cmd", state: .down))])
         XCTAssertEqual(sm.handle(.received(.hello(v: 1, deviceId: "d", name: "n", token: nil))), [], "duplicate hello ignored")
     }
 

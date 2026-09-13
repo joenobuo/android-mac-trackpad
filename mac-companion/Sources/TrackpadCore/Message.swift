@@ -17,6 +17,7 @@ public enum Message: Equatable, Sendable {
     case zoom(scale: Double)
     case txt(String)
     case key(k: String, mod: [String])
+    case mod(m: String, state: ButtonState)
     case wakeDisplay
     case ping
     case pong
@@ -24,7 +25,7 @@ public enum Message: Equatable, Sendable {
     public struct DecodingFailure: Error, Equatable { public let type: String }
 
     private enum Keys: String, CodingKey {
-        case t, v, deviceId, name, token, pin, macAddr, hostName, udpSid, code, msg, dx, dy, b, s, n, k, mod
+        case t, v, deviceId, name, token, pin, macAddr, hostName, udpSid, code, msg, dx, dy, b, s, n, k, m, mod
     }
 
     public static func decode(_ data: Data) throws -> Message {
@@ -62,6 +63,7 @@ extension Message: Codable {
         case "zoom": self = .zoom(scale: try c.decode(Double.self, forKey: .s))
         case "txt": self = .txt(try c.decode(String.self, forKey: .s))
         case "key": self = .key(k: try c.decode(String.self, forKey: .k), mod: try c.decodeIfPresent([String].self, forKey: .mod) ?? [])
+        case "mod": self = .mod(m: try c.decode(String.self, forKey: .m), state: try c.decode(ButtonState.self, forKey: .s))
         case "wakeDisplay": self = .wakeDisplay
         case "ping": self = .ping
         case "pong": self = .pong
@@ -92,6 +94,7 @@ extension Message: Codable {
         case let .zoom(s): try c.encode("zoom", forKey: .t); try c.encode(s, forKey: .s)
         case let .txt(s): try c.encode("txt", forKey: .t); try c.encode(s, forKey: .s)
         case let .key(k, mod): try c.encode("key", forKey: .t); try c.encode(k, forKey: .k); try c.encode(mod, forKey: .mod)
+        case let .mod(m, s): try c.encode("mod", forKey: .t); try c.encode(m, forKey: .m); try c.encode(s, forKey: .s)
         case .wakeDisplay: try c.encode("wakeDisplay", forKey: .t)
         case .ping: try c.encode("ping", forKey: .t)
         case .pong: try c.encode("pong", forKey: .t)
