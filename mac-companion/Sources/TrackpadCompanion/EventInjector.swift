@@ -155,6 +155,13 @@ final class EventInjector {
         position = nil
         text.restoreInputSourceNow()
     }
+
+    /// Release only held modifiers (e.g. from `mod`), without touching mouse button state.
+    /// Used when a per-device session closes but another session still owns the shared
+    /// UI/injector state — held modifiers are per-device and must not be orphaned.
+    func releaseHeldModifiers() {
+        text.releaseHeld()
+    }
 }
 
 private extension CGRect {

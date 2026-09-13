@@ -122,4 +122,9 @@ final class Server: @unchecked Sendable {
 
     @MainActor
     func setTextInjectionMode(_ m: TextInjectionMode) { injector.setTextInjectionMode(m) }
+
+    /// Release everything physically held on the Mac (modifiers from `mod`, mouse buttons).
+    /// Called synchronously from `applicationWillTerminate` so nothing stays stuck after quit.
+    @MainActor
+    func releaseInjector() { injector.releaseAll() }
 }

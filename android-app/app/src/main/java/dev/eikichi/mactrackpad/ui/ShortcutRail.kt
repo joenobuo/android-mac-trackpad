@@ -69,8 +69,8 @@ fun ShortcutRail(
     val haptic = LocalHapticFeedback.current
     val cs = MaterialTheme.colorScheme
 
-    fun emit(msgs: List<Message>) {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    fun emit(msgs: List<Message>, changed: Boolean = true) {
+        if (changed) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         msgs.forEach(onSend)
         onStateChanged()
     }
@@ -97,7 +97,15 @@ fun ShortcutRail(
                     }
                     RailButton(
                         bg = bg,
-                        onClick = { emit(state.tapModifier(item.m)) },
+                        onClick = {
+                            val beforeSticky = item.m in state.sticky
+                            val beforeHeld = item.m in state.held
+                            val msgs = state.tapModifier(item.m)
+                            val changed = msgs.isNotEmpty() ||
+                                (item.m in state.sticky) != beforeSticky ||
+                                (item.m in state.held) != beforeHeld
+                            emit(msgs, changed)
+                        },
                         onLongClick = { emit(state.longPressModifier(item.m)) },
                     ) {
                         Text(
