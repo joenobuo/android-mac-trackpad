@@ -229,6 +229,9 @@ fun TrackpadScreen(
                                 if (!c.changedToDown()) continue
                                 val inStrip = if (railSide == RailSide.RIGHT) c.position.x >= size.width - strip else c.position.x <= strip
                                 if (!inStrip) continue
+                                // The outer handler's stopInertia() never runs for this down (we
+                                // consume it), so cancel any decaying fling here instead.
+                                stopInertia()
                                 pending = c.id; startX = c.position.x; startY = c.position.y
                                 buffered += Triple(c.position.x, c.position.y, t)
                                 c.consume()
@@ -238,7 +241,14 @@ fun TrackpadScreen(
                             val otherFinger = ev.changes.any { it.id != id && it.pressed }
                             if (c == null || otherFinger) {
                                 // Hand back: replay what we swallowed, let the outer handler see the rest.
-                                replay(id.value.toInt()); pending = null; continue
+                                // When `c == null` the pointer vanished without an up, so no up will
+                                // ever arrive for the down we just replayed — synthesize one at the
+                                // last buffered position, or the interpreter keeps a phantom pointer
+                                // forever and treats every later drag as a two-finger scroll.
+                                val last = if (c == null) buffered.lastOrNull() else null
+                                replay(id.value.toInt())
+                                if (last != null) dispatch(interpreter.onUp(id.value.toInt(), last.first, last.second, t))
+                                pending = null; continue
                             }
                             if (c.changedToUp()) {
                                 replay(id.value.toInt())
