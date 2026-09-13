@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.DesktopMac
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.eikichi.mactrackpad.gesture.VolumeMode
 import dev.eikichi.mactrackpad.net.Pairing
 import dev.eikichi.mactrackpad.settings.Settings
 
@@ -104,13 +106,52 @@ fun SettingsScreen(
                 SettingSwitch(Icons.Outlined.TouchApp, "タップでクリック", "OFF でもダブルタップ＋ドラッグは使えます", settings.tapToClick) {
                     v -> onUpdate { it.copy(tapToClick = v) }
                 }
-                SettingSwitch(Icons.Outlined.VolumeUp, "音量ボタンの左右を入れ替え", if (settings.volumeSwap) "UP = 右クリック / DOWN = 左クリック" else "UP = 左クリック / DOWN = 右クリック", settings.volumeSwap) {
-                    v -> onUpdate { it.copy(volumeSwap = v) }
+                if (settings.volumeMode == VolumeMode.MOUSE.name) {
+                    SettingSwitch(Icons.Outlined.VolumeUp, "音量ボタンの左右を入れ替え", if (settings.volumeSwap) "UP = 右クリック / DOWN = 左クリック" else "UP = 左クリック / DOWN = 右クリック", settings.volumeSwap) {
+                        v -> onUpdate { it.copy(volumeSwap = v) }
+                    }
                 }
             }
             SettingsGroup("接続") {
                 SettingSwitch(Icons.Outlined.Bolt, "移動とスクロールを UDP で送る", "低遅延。応答が無ければ自動で TCP に戻り、復活すれば UDP に戻ります", settings.udpMove) {
                     v -> onUpdate { it.copy(udpMove = v) }
+                }
+            }
+            SettingsGroup("ショートカット帯") {
+                SettingRow(Icons.Outlined.SwapHoriz, "帯を出す側", null) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        RailSide.entries.forEachIndexed { i, s ->
+                            SegmentedButton(
+                                selected = settings.railSide == s.name,
+                                onClick = { onUpdate { it.copy(railSide = s.name) } },
+                                shape = SegmentedButtonDefaults.itemShape(i, RailSide.entries.size),
+                            ) { Text(if (s == RailSide.RIGHT) "右端" else "左端") }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "パッドの端から内側へスワイプすると出ます。修飾キーは長押しで押したままにできます",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                SettingRow(Icons.Outlined.VolumeUp, "音量ボタンの役割", null) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        VolumeMode.entries.forEachIndexed { i, m ->
+                            SegmentedButton(
+                                selected = settings.volumeMode == m.name,
+                                onClick = { onUpdate { it.copy(volumeMode = m.name) } },
+                                shape = SegmentedButtonDefaults.itemShape(i, VolumeMode.entries.size),
+                            ) { Text(if (m == VolumeMode.MOUSE) "マウスボタン" else "アプリ切替") }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (settings.volumeMode == VolumeMode.MOUSE.name) "押している間クリック。ドラッグにも使えます"
+                        else "UP = ⌘Tab / DOWN = ⌘⇧Tab を 1 回送ります",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             SettingsGroup("テキスト送信") {

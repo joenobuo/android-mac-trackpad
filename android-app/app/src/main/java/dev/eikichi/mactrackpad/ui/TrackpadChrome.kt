@@ -150,6 +150,7 @@ fun PadHint(modifier: Modifier = Modifier) {
         HintItem("1本指", "移動 · タップ")
         HintItem("2本指", "スクロール · 右クリック")
         HintItem("ピンチ", "ズーム")
+        HintItem("端スワイプ", "ショートカット")
     }
 }
 
