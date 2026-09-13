@@ -21,6 +21,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.ui.AppTheme
 import dev.eikichi.mactrackpad.ui.PairingScreen
+import dev.eikichi.mactrackpad.ui.RailSide
 import dev.eikichi.mactrackpad.ui.SendMode
 import dev.eikichi.mactrackpad.ui.SettingsScreen
 import dev.eikichi.mactrackpad.ui.TrackpadScreen
@@ -79,6 +80,8 @@ class MainActivity : ComponentActivity() {
                             onTextSendModeChange = { m -> vm.updateSettings { it.copy(textSendMode = m.name) } },
                             onOpenSettings = { showSettings = true },
                             udpActive = udpActive,
+                            railSide = runCatching { RailSide.valueOf(settings.railSide) }.getOrDefault(RailSide.RIGHT),
+                            holdReleaseRequests = vm.holdReleaseRequests,
                         )
                     }
                 }
