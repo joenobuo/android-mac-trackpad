@@ -12,7 +12,7 @@ class MessageTest {
     @Test
     fun everyFixtureDecodesAndRoundTrips() {
         val files = fixtures.listFiles { f -> f.name.endsWith(".json") }!!.sortedBy { it.name }
-        assertEquals(18, files.size)
+        assertEquals(20, files.size)
         for (f in files) {
             val msg = Wire.decode(f.readText())
             val again = Wire.decode(Wire.encode(msg))
@@ -53,5 +53,13 @@ class MessageTest {
     @Test
     fun udpMvFixtureDecodesIgnoringSid() {
         assertEquals(Message.Mv(1.5f, -0.5f), Wire.decode(File(fixtures, "udp_mv.json").readText()))
+    }
+
+    @Test
+    fun modDecodesFromFixtures() {
+        assertEquals(Message.Mod("cmd", "d"), Wire.decode(File(fixtures, "mod_down.json").readText()))
+        assertEquals(Message.Mod("shift", "u"), Wire.decode(File(fixtures, "mod_up.json").readText()))
+        val obj = Wire.json.parseToJsonElement(Wire.encode(Message.Mod("opt", "d"))) as JsonObject
+        assertEquals(setOf("t", "m", "s"), obj.keys)
     }
 }

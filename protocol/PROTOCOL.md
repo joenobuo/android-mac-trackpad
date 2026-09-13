@@ -20,6 +20,7 @@ A = Android, M = Mac。
 | A→M | zoom | s:number | 倍率差分 |
 | A→M | txt | s:string | Unicode 文字列 |
 | A→M | key | k:string, mod:string[] | k: enter,backspace,delete,tab,esc,up,down,left,right,space または 1 文字。mod: cmd,ctrl,opt,shift |
+| A→M | mod | m:"cmd"\|"ctrl"\|"opt"\|"shift", s:"d"\|"u" | 修飾キーを押したまま (d) / 解放 (u)。以降の `key` に合成される。同じ状態への重複は無視。セッション close で Mac が全解放。WebSocket のみ |
 | A→M | wakeDisplay | — | ディスプレイ復帰 |
 | 両方 | ping / pong | — | 5 秒間隔、2 回欠落で切断 |
 
