@@ -146,11 +146,3 @@ private fun RailButton(
         contentAlignment = Alignment.Center,
     ) { content() }
 }
-
-/** The thin always-visible edge affordance; turns primary while a modifier is held. */
-@Composable
-fun RailHandle(held: Boolean, modifier: Modifier = Modifier) {
-    val c = if (held) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-    Box(modifier.width(4.dp).height(48.dp).clip(RoundedCornerShape(2.dp)).background(c))
-}

@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.KeyboardCommandKey
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Tune
@@ -52,6 +53,9 @@ fun TrackpadTopBar(
     onWake: () -> Unit,
     onToggleKeyboard: () -> Unit,
     onOpenSettings: () -> Unit,
+    railOpen: Boolean = false,
+    railHeld: Boolean = false,
+    onToggleRail: () -> Unit = {},
 ) {
     val connected = state is ConnectionState.Connected
     val (dot, label) = when {
@@ -106,6 +110,18 @@ fun TrackpadTopBar(
             }
             Spacer(Modifier.width(4.dp))
         }
+        // Shortcut rail toggle. Highlighted while open, and while a modifier is held on the Mac
+        // even if the rail is closed, so a hold is never invisible.
+        FilledTonalIconButton(
+            onClick = onToggleRail,
+            colors = if (railOpen || railHeld) IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ) else IconButtonDefaults.filledTonalIconButtonColors(),
+        ) {
+            Icon(Icons.Outlined.KeyboardCommandKey, contentDescription = "ショートカット帯")
+        }
+        Spacer(Modifier.width(4.dp))
         FilledTonalIconButton(
             onClick = onToggleKeyboard,
             colors = if (keyboardOpen) IconButtonDefaults.filledTonalIconButtonColors(
@@ -150,7 +166,6 @@ fun PadHint(modifier: Modifier = Modifier) {
         HintItem("1本指", "移動 · タップ")
         HintItem("2本指", "スクロール · 右クリック")
         HintItem("ピンチ", "ズーム")
-        HintItem("端スワイプ", "ショートカット")
     }
 }
 
