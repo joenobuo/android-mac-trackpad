@@ -27,7 +27,7 @@
             android:name=".wake.WakeTileService"
             android:exported="true"
             android:icon="@android:drawable/ic_lock_power_off"
-            android:label="Macを起こす"
+            android:label="Mac：スリープ復帰"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
