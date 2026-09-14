@@ -52,10 +52,19 @@ class MoveCoalescer {
     }
 }
 
-/** OkHttp/JDK leave Nagle on by default; `mv` frames are tiny and latency-bound. */
-private class NoDelaySocketFactory : SocketFactory() {
+/**
+ * Tunes sockets for low-latency control frames: disables Nagle and shrinks the send buffer.
+ * Nagle is off because `mv` frames are tiny. The send buffer is set to 4 KB (kernel may double it)
+ * so that a stalled link shows up in OkHttp's `queueSize()` within a few frames instead of after
+ * tens of KB, allowing `MoveFlusher`'s back-pressure to engage promptly. All frames on this socket
+ * are small JSON messages, so the tiny buffer costs nothing on a healthy LAN.
+ */
+private class TunedSocketFactory : SocketFactory() {
     private val delegate = SocketFactory.getDefault()
-    private fun tune(s: Socket) = s.apply { tcpNoDelay = true }
+    private fun tune(s: Socket) = s.apply {
+        tcpNoDelay = true
+        sendBufferSize = 4096
+    }
     override fun createSocket() = tune(delegate.createSocket())
     override fun createSocket(host: String, port: Int) = tune(delegate.createSocket(host, port))
     override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int) =
@@ -98,7 +107,7 @@ class ConnectionManager(
     private val client = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .socketFactory(NoDelaySocketFactory())
+        .socketFactory(TunedSocketFactory())
         .build()
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected())
