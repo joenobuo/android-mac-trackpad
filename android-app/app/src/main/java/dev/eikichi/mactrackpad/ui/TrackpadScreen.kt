@@ -87,7 +87,9 @@ fun TrackpadScreen(
     val rail = remember { ShortcutRailState() }
     // Bumped after every rail mutation so held/sticky colors recompose (ShortcutRailState is plain).
     var railVersion by remember { mutableStateOf(0) }
-    val heldAny = remember(railVersion) { rail.held.isNotEmpty() }
+    val heldSet = remember(railVersion) { rail.held }
+    val stickySet = remember(railVersion) { rail.sticky }
+    val heldAny = heldSet.isNotEmpty()
 
     fun releaseHolds() {
         val msgs = rail.releaseAll()
@@ -230,7 +232,7 @@ fun TrackpadScreen(
                 enter = slideInHorizontally { if (railSide == RailSide.RIGHT) it else -it } + fadeIn(),
                 exit = slideOutHorizontally { if (railSide == RailSide.RIGHT) it else -it } + fadeOut(),
             ) {
-                ShortcutRail(state = rail, onSend = onSend, onStateChanged = { railVersion++ })
+                ShortcutRail(state = rail, held = heldSet, sticky = stickySet, onSend = onSend, onStateChanged = { railVersion++ })
             }
         }
         if (keyboardOpen) {

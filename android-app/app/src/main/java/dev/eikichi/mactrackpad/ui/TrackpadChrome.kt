@@ -114,6 +114,9 @@ fun TrackpadTopBar(
         // even if the rail is closed, so a hold is never invisible.
         FilledTonalIconButton(
             onClick = onToggleRail,
+            // Holds only make sense against a live session; while reconnecting they would show
+            // a hold the Mac never received.
+            enabled = connected,
             colors = if (railOpen || railHeld) IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,

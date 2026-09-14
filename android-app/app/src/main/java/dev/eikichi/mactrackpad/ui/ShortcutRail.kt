@@ -67,13 +67,18 @@ private val railItems: List<RailItem> = listOf(
 )
 
 /**
- * Vertical shortcut rail. [state] is owned by the caller (so safety hooks can release holds);
- * call [onStateChanged] after every mutation so the caller recomposes button colors.
+ * Vertical shortcut rail. [state] is owned by the caller (so safety hooks can release holds).
+ * [held] / [sticky] are value snapshots of the state, passed separately because [state] is a
+ * plain object whose identity never changes — Compose would otherwise skip recomposing this
+ * function and the button colors would never update. Call [onStateChanged] after every
+ * mutation so the caller re-reads the snapshots.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ShortcutRail(
     state: ShortcutRailState,
+    held: Set<KeyMod>,
+    sticky: Set<KeyMod>,
     onSend: (Message) -> Unit,
     onStateChanged: () -> Unit,
     modifier: Modifier = Modifier,
@@ -109,8 +114,8 @@ fun ShortcutRail(
         ) {
             for (item in railItems) when (item) {
                 is RailItem.Mod -> {
-                    val held = item.m in state.held
-                    val sticky = item.m in state.sticky
+                    val held = item.m in held
+                    val sticky = item.m in sticky
                     // Held reads as a physically depressed key: solid primary, sunk (scaled down)
                     // with a darker rim. Sticky is the lighter "armed for one key" tint.
                     val (bg, fg) = when {
