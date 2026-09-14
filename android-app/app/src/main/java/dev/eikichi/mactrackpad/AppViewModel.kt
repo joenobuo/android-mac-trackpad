@@ -9,7 +9,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.eikichi.mactrackpad.gesture.VolumeAction
 import dev.eikichi.mactrackpad.gesture.VolumeButtonMapper
-import dev.eikichi.mactrackpad.gesture.VolumeMode
 import dev.eikichi.mactrackpad.net.ConnectionManager
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.net.HostResolver
@@ -85,7 +84,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun send(actions: List<VolumeAction>) {
         for (a in actions) when (a) {
             is VolumeAction.Button -> connection.send(Message.Btn(a.button, if (a.down) "d" else "u"))
-            is VolumeAction.Shortcut -> connection.send(a.message)
         }
     }
 
@@ -136,7 +134,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             settings.collect {
                 volumeMapper.upButton = if (it.volumeSwap) "r" else "l"
                 volumeMapper.downButton = if (it.volumeSwap) "l" else "r"
-                volumeMapper.mode = runCatching { VolumeMode.valueOf(it.volumeMode) }.getOrDefault(VolumeMode.MOUSE)
             }
         }
         viewModelScope.launch {

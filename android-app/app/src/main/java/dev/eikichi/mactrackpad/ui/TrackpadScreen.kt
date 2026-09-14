@@ -64,7 +64,6 @@ fun TrackpadScreen(
     onTextSendModeChange: (SendMode) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     udpActive: Boolean = false,
-    railSide: RailSide = RailSide.RIGHT,
     holdReleaseRequests: Flow<Unit> = emptyFlow(),
 ) {
     val density = LocalDensity.current
@@ -227,10 +226,10 @@ fun TrackpadScreen(
             androidx.compose.animation.AnimatedVisibility(
                 visible = railOpen,
                 modifier = Modifier
-                    .align(if (railSide == RailSide.RIGHT) Alignment.CenterEnd else Alignment.CenterStart)
+                    .align(Alignment.CenterEnd)
                     .padding(8.dp),
-                enter = slideInHorizontally { if (railSide == RailSide.RIGHT) it else -it } + fadeIn(),
-                exit = slideOutHorizontally { if (railSide == RailSide.RIGHT) it else -it } + fadeOut(),
+                enter = slideInHorizontally { it } + fadeIn(),
+                exit = slideOutHorizontally { it } + fadeOut(),
             ) {
                 ShortcutRail(state = rail, held = heldSet, sticky = stickySet, onSend = onSend, onStateChanged = { railVersion++ })
             }

@@ -45,8 +45,6 @@ import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.text.ShortcutRailState
 import dev.eikichi.mactrackpad.text.Modifier as KeyMod
 
-enum class RailSide { RIGHT, LEFT }
-
 /** Rail entries: a modifier (tap = sticky, long-press = hold) or a plain key (tap = press once). */
 private sealed interface RailItem {
     data class Mod(val m: KeyMod, val label: String) : RailItem
