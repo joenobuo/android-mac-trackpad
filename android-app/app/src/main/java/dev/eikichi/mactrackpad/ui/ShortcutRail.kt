@@ -20,7 +20,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,10 +79,19 @@ fun ShortcutRail(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val vibrator = rememberVibrator()
     val cs = MaterialTheme.colorScheme
 
     fun emit(msgs: List<Message>, changed: Boolean = true) {
         if (changed) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        msgs.forEach(onSend)
+        onStateChanged()
+    }
+
+    /** Hold on/off: one deliberate buzz via the system vibrator, not the light touch-feedback tick. */
+    fun emitHold(msgs: List<Message>) {
+        val entering = msgs.any { it is Message.Mod && it.s == "d" }
+        vibrator.holdFeedback(entering)
         msgs.forEach(onSend)
         onStateChanged()
     }
@@ -90,13 +111,16 @@ fun ShortcutRail(
                 is RailItem.Mod -> {
                     val held = item.m in state.held
                     val sticky = item.m in state.sticky
+                    // Held reads as a physically depressed key: solid primary, sunk (scaled down)
+                    // with a darker rim. Sticky is the lighter "armed for one key" tint.
                     val (bg, fg) = when {
-                        held -> cs.primaryContainer to cs.onPrimaryContainer
+                        held -> cs.primary to cs.onPrimary
                         sticky -> cs.secondaryContainer to cs.onSecondaryContainer
                         else -> cs.surfaceContainerHighest to cs.onSurface
                     }
                     RailButton(
                         bg = bg,
+                        pressed = held,
                         onClick = {
                             val beforeSticky = item.m in state.sticky
                             val beforeHeld = item.m in state.held
@@ -106,7 +130,7 @@ fun ShortcutRail(
                                 (item.m in state.held) != beforeHeld
                             emit(msgs, changed)
                         },
-                        onLongClick = { emit(state.longPressModifier(item.m)) },
+                        onLongClick = { emitHold(state.longPressModifier(item.m)) },
                     ) {
                         Text(
                             item.label,
@@ -132,17 +156,46 @@ fun ShortcutRail(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RailButton(
-    bg: androidx.compose.ui.graphics.Color,
+    bg: Color,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    pressed: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val scale by animateFloatAsState(if (pressed) 0.9f else 1f, label = "railPress")
+    val color by animateColorAsState(bg, label = "railColor")
+    val shape = RoundedCornerShape(14.dp)
     Box(
         Modifier
             .size(48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(color)
+            .then(if (pressed) Modifier.border(2.dp, MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f), shape) else Modifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center,
     ) { content() }
+}
+
+@Composable
+private fun rememberVibrator(): Vibrator? {
+    val context = LocalContext.current
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+    } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    }
+}
+
+/** Entering a hold gets a heavy click; leaving it a light one, so the two are distinguishable by feel. */
+private fun Vibrator?.holdFeedback(entering: Boolean) {
+    val v = this ?: return
+    if (!v.hasVibrator()) return
+    val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        VibrationEffect.createPredefined(if (entering) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_TICK)
+    } else {
+        VibrationEffect.createOneShot(if (entering) 40L else 15L, VibrationEffect.DEFAULT_AMPLITUDE)
+    }
+    v.vibrate(effect)
 }
