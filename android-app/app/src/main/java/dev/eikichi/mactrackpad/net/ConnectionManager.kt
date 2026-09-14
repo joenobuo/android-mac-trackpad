@@ -211,9 +211,11 @@ class ConnectionManager(
                 queuedBytes = { socket?.queueSize() ?: 0L },
             ) { dx, dy -> socket?.send(Wire.encode(Message.Mv(dx, dy))) }
             while (isActive) {
-                // Local val so the null check smart-casts below.
+                delay(if (udp != null && _udpActive.value) FLUSH_MS else WS_FLUSH_MS)
+                // Re-read after the delay: UDP may have been torn down while we slept, and the
+                // delta must not be drained into a dead channel. Local val so the null check
+                // smart-casts.
                 val u = udp?.takeIf { _udpActive.value }
-                delay(if (u != null) FLUSH_MS else WS_FLUSH_MS)
                 if (u != null) {
                     coalescer.drain()?.let { (dx, dy) -> u.sendMv(dx, dy) }
                 } else {
