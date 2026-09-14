@@ -86,7 +86,7 @@ public struct SessionStateMachine: Sendable {
             return fail("badToken", "unknown device or token")
         case (.authenticated, .received(let msg)) where !pendingAuth:
             switch msg {
-            case .mv, .btn, .click, .scr, .zoom, .txt, .key, .wakeDisplay: return [.inject(msg)]
+            case .mv, .btn, .click, .scr, .zoom, .txt, .key, .mod, .wakeDisplay: return [.inject(msg)]
             default: return []
             }
         default:

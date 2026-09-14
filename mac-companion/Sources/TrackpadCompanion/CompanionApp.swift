@@ -29,6 +29,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         Task { await state.refreshDevices() }
         _ = AccessibilityGate.ensureTrusted()
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // Nothing may stay physically held on the Mac after we exit (modifiers from `mod`, mouse buttons).
+        // Synchronous: the process ends right after this returns, so this cannot be a Task that
+        // might never run before the run loop stops. `applicationWillTerminate` runs on the main
+        // thread, and Server/EventInjector are @MainActor, so this isolation is safe.
+        MainActor.assumeIsolated {
+            server?.releaseInjector()
+        }
+    }
 }
 
 struct MenuContent: View {

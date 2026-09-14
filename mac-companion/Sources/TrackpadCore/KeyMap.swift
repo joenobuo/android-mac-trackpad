@@ -22,17 +22,29 @@ public enum KeyMap {
         "n": 45, "m": 46, ".": 47, "`": 50,
     ]
 
+    /// Modifier name (protocol) → virtual key code posted via flagsChanged, and its CGEventFlags mask.
+    public struct ModifierKey: Equatable, Sendable {
+        public let name: String
+        public let code: UInt16
+        public let flag: CGEventFlags
+        public init(name: String, code: UInt16, flag: CGEventFlags) { self.name = name; self.code = code; self.flag = flag }
+    }
+
+    /// Order matters: it's the order flagsChanged events are asserted in `TextInjector.press`.
+    public static let modifierKeys: [ModifierKey] = [
+        ModifierKey(name: "cmd", code: 55, flag: .maskCommand),
+        ModifierKey(name: "shift", code: 56, flag: .maskShift),
+        ModifierKey(name: "opt", code: 58, flag: .maskAlternate),
+        ModifierKey(name: "ctrl", code: 59, flag: .maskControl),
+    ]
+
+    public static func modifierKey(named name: String) -> ModifierKey? {
+        modifierKeys.first { $0.name == name }
+    }
+
     public static func flags(for mod: [String]) -> CGEventFlags {
         var f: CGEventFlags = []
-        for m in mod {
-            switch m {
-            case "cmd": f.insert(.maskCommand)
-            case "ctrl": f.insert(.maskControl)
-            case "opt": f.insert(.maskAlternate)
-            case "shift": f.insert(.maskShift)
-            default: break
-            }
-        }
+        for m in mod { if let k = modifierKey(named: m) { f.insert(k.flag) } }
         return f
     }
 

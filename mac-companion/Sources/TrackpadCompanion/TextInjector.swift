@@ -53,10 +53,10 @@ final class TextInjector {
 
     // MARK: keys
 
-    /// Virtual key codes / masks for modifiers we post `flagsChanged` events for.
-    private static let modifierOrder: [(UInt16, CGEventFlags)] = [
-        (55, .maskCommand), (56, .maskShift), (58, .maskAlternate), (59, .maskControl),
-    ]
+    /// Modifiers currently held down on behalf of the phone (`mod` messages). Merged into every
+    /// key stroke's flags, and released on session close via `releaseHeld()`.
+    private(set) var held: CGEventFlags = []
+    var hasHeld: Bool { !held.isEmpty }
 
     private func postFlagsChanged(virtualKey: UInt16, flags: CGEventFlags, keyDown: Bool) {
         guard let ev = CGEvent(keyboardEventSource: nil, virtualKey: virtualKey, keyDown: keyDown) else { return }
@@ -65,29 +65,50 @@ final class TextInjector {
         ev.post(tap: .cghidEventTap)
     }
 
+    /// Press (down=true) or release a modifier and keep it that way. Idempotent: a repeated
+    /// down/up for the same modifier posts nothing. Unknown names are logged and ignored.
+    func hold(_ name: String, down: Bool) {
+        guard let m = KeyMap.modifierKey(named: name) else {
+            NSLog("TextInjector: unknown modifier %@", name); return
+        }
+        if held.contains(m.flag) == down { return }
+        if down { held.insert(m.flag) } else { held.remove(m.flag) }
+        postFlagsChanged(virtualKey: m.code, flags: held, keyDown: down)
+    }
+
+    /// Release every held modifier (session closed, another device took over, …).
+    func releaseHeld() {
+        for m in KeyMap.modifierKeys.reversed() where held.contains(m.flag) {
+            held.remove(m.flag)
+            postFlagsChanged(virtualKey: m.code, flags: held, keyDown: false)
+        }
+    }
+
     func press(_ stroke: KeyStroke) {
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: false) else { return }
-        down.flags = stroke.flags
-        up.flags = stroke.flags
+        let flags = stroke.flags.union(held)
+        down.flags = flags
+        up.flags = flags
 
         // Modifiers present in `stroke.flags` are also asserted via flagsChanged events, since a
         // keyDown/keyUp's `.flags` field alone doesn't update the system's persistent modifier
         // state — without this, a modifier used for a shortcut can appear "stuck" for subsequent
         // unrelated clicks/keys until a real physical modifier press/release resyncs it.
-        let active = Self.modifierOrder.filter { stroke.flags.contains($0.1) }
-        var accumulated: CGEventFlags = []
-        for (code, mask) in active {
-            accumulated.insert(mask)
-            postFlagsChanged(virtualKey: code, flags: accumulated, keyDown: true)
+        // Modifiers already held via `hold()` are left alone so they stay down after the stroke.
+        let transient = KeyMap.modifierKeys.filter { stroke.flags.contains($0.flag) && !held.contains($0.flag) }
+        var accumulated = held
+        for m in transient {
+            accumulated.insert(m.flag)
+            postFlagsChanged(virtualKey: m.code, flags: accumulated, keyDown: true)
         }
 
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
 
-        for (code, mask) in active.reversed() {
-            accumulated.remove(mask)
-            postFlagsChanged(virtualKey: code, flags: accumulated, keyDown: false)
+        for m in transient.reversed() {
+            accumulated.remove(m.flag)
+            postFlagsChanged(virtualKey: m.code, flags: accumulated, keyDown: false)
         }
     }
 

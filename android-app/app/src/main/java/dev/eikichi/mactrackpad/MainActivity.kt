@@ -79,6 +79,7 @@ class MainActivity : ComponentActivity() {
                             onTextSendModeChange = { m -> vm.updateSettings { it.copy(textSendMode = m.name) } },
                             onOpenSettings = { showSettings = true },
                             udpActive = udpActive,
+                            holdReleaseRequests = vm.holdReleaseRequests,
                         )
                     }
                 }
