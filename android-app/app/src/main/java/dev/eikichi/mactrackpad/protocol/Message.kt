@@ -35,6 +35,9 @@ sealed class Message {
 
     @Serializable @SerialName("key") data class Key(val k: String, val mod: List<String> = emptyList()) : Message()
 
+    /** Hold (s="d") or release (s="u") a modifier: m is cmd | ctrl | opt | shift. */
+    @Serializable @SerialName("mod") data class Mod(val m: String, val s: String) : Message()
+
     @Serializable @SerialName("wakeDisplay") data object WakeDisplay : Message()
 
     @Serializable @SerialName("ping") data object Ping : Message()

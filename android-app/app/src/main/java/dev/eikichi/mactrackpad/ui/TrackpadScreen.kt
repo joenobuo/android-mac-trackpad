@@ -1,5 +1,9 @@
 package dev.eikichi.mactrackpad.ui
 
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,9 +40,12 @@ import dev.eikichi.mactrackpad.gesture.ScrollInertia
 import dev.eikichi.mactrackpad.gesture.TrackpadAction
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.protocol.Message
+import dev.eikichi.mactrackpad.text.ShortcutRailState
 import dev.eikichi.mactrackpad.wake.WakeState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
 @Composable
@@ -56,6 +64,7 @@ fun TrackpadScreen(
     onTextSendModeChange: (SendMode) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     udpActive: Boolean = false,
+    holdReleaseRequests: Flow<Unit> = emptyFlow(),
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -73,11 +82,69 @@ fun TrackpadScreen(
     // A single in-flight inertia coroutine; restarted on each Fling, cancelled on new touch.
     var inertiaJob by remember { mutableStateOf<Job?>(null) }
     var keyboardOpen by rememberSaveable { mutableStateOf(false) }
+    var railOpen by rememberSaveable { mutableStateOf(false) }
+    val rail = remember { ShortcutRailState() }
+    // Bumped after every rail mutation so held/sticky colors recompose (ShortcutRailState is plain).
+    var railVersion by remember { mutableStateOf(0) }
+    val heldSet = remember(railVersion) { rail.held }
+    val stickySet = remember(railVersion) { rail.sticky }
+    val heldAny = heldSet.isNotEmpty()
+
+    fun releaseHolds() {
+        val msgs = rail.releaseAll()
+        if (msgs.isNotEmpty()) { msgs.forEach(onSend); railVersion++ }
+    }
+
+    // Safety hooks: keyboard toggled, disconnected, or window focus lost → nothing stays held on the Mac.
+    LaunchedEffect(keyboardOpen) { releaseHolds() }
+    LaunchedEffect(state) { if (state !is ConnectionState.Connected) { releaseHolds(); railOpen = false } }
+    LaunchedEffect(holdReleaseRequests) { holdReleaseRequests.collect { releaseHolds() } }
 
     fun stopInertia() {
         inertia.stop()
         inertiaJob?.cancel()
         inertiaJob = null
+    }
+
+    fun dispatch(actions: List<TrackpadAction>) {
+        for (a in actions) when (a) {
+            is TrackpadAction.Move -> {
+                val k = sensitivity / density.density
+                onMove(a.dx * k, a.dy * k)
+            }
+            is TrackpadAction.Click -> {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onSend(Message.Click(a.button, a.count))
+            }
+            is TrackpadAction.Scroll -> {
+                // A live scroll (new touch) overrides any decaying fling.
+                stopInertia()
+                val k = sensitivity / density.density
+                val s = if (scrollInvert) -1f else 1f
+                onSend(Message.Scr(a.dx * k * s, a.dy * k * s))
+            }
+            is TrackpadAction.ButtonDown -> {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onSend(Message.Btn(a.button, "d"))
+            }
+            is TrackpadAction.ButtonUp -> onSend(Message.Btn(a.button, "u"))
+            is TrackpadAction.Zoom -> {
+                stopInertia()
+                onSend(Message.Zoom(a.scale))
+            }
+            is TrackpadAction.Fling -> {
+                val k = sensitivity / density.density
+                val s = if (scrollInvert) -1f else 1f
+                inertiaJob?.cancel()
+                inertia.start(a.vx * k * s, a.vy * k * s)
+                inertiaJob = scope.launch {
+                    while (inertia.isActive) {
+                        inertia.tick()?.let { onSend(Message.Scr(it.first, it.second)) }
+                        delay(16)
+                    }
+                }
+            }
+        }
     }
 
     Column(
@@ -95,7 +162,11 @@ fun TrackpadScreen(
             keyboardOpen = keyboardOpen,
             onWake = onWake,
             onToggleKeyboard = { keyboardOpen = !keyboardOpen },
-            onOpenSettings = onOpenSettings,
+            railOpen = railOpen,
+            railHeld = heldAny,
+            // Closing the rail from the bar must not leave a modifier held on the Mac.
+            onToggleRail = { if (railOpen) { releaseHolds(); railOpen = false } else railOpen = true },
+            onOpenSettings = { releaseHolds(); railOpen = false; onOpenSettings() },
         )
         Box(
             Modifier
@@ -127,54 +198,41 @@ fun TrackpadScreen(
                                     }
                                     c.consume()
                                 }
-                                for (a in actions) when (a) {
-                                    is TrackpadAction.Move -> {
-                                        val k = sensitivity / density.density
-                                        onMove(a.dx * k, a.dy * k)
-                                    }
-                                    is TrackpadAction.Click -> {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onSend(Message.Click(a.button, a.count))
-                                    }
-                                    is TrackpadAction.Scroll -> {
-                                        // A live scroll (new touch) overrides any decaying fling.
-                                        stopInertia()
-                                        val k = sensitivity / density.density
-                                        val s = if (scrollInvert) -1f else 1f
-                                        onSend(Message.Scr(a.dx * k * s, a.dy * k * s))
-                                    }
-                                    is TrackpadAction.ButtonDown -> {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onSend(Message.Btn(a.button, "d"))
-                                    }
-                                    is TrackpadAction.ButtonUp -> {
-                                        onSend(Message.Btn(a.button, "u"))
-                                    }
-                                    is TrackpadAction.Zoom -> {
-                                        stopInertia()
-                                        onSend(Message.Zoom(a.scale))
-                                    }
-                                    is TrackpadAction.Fling -> {
-                                        val k = sensitivity / density.density
-                                        val s = if (scrollInvert) -1f else 1f
-                                        inertiaJob?.cancel()
-                                        inertia.start(a.vx * k * s, a.vy * k * s)
-                                        inertiaJob = scope.launch {
-                                            while (inertia.isActive) {
-                                                inertia.tick()?.let { onSend(Message.Scr(it.first, it.second)) }
-                                                delay(16)
-                                            }
-                                        }
-                                    }
-                                }
+                                dispatch(actions)
                             }
                         } finally {
                             interpreter.onCancel()
                         }
                     }
-                },
+                }
         ) {
             PadHint(Modifier.align(Alignment.BottomCenter))
+            if (railOpen) {
+                // Scrim: swallow every pad event while the rail is open; a tap outside closes it
+                // unless a modifier is held (closing would orphan the hold).
+                Box(
+                    Modifier.fillMaxSize().pointerInput(heldAny) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val tapUp = ev.changes.size == 1 && ev.changes[0].changedToUp()
+                                ev.changes.forEach { it.consume() }
+                                if (tapUp && !heldAny) railOpen = false
+                            }
+                        }
+                    },
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = railOpen,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(8.dp),
+                enter = slideInHorizontally { it } + fadeIn(),
+                exit = slideOutHorizontally { it } + fadeOut(),
+            ) {
+                ShortcutRail(state = rail, held = heldSet, sticky = stickySet, onSend = onSend, onStateChanged = { railVersion++ })
+            }
         }
         if (keyboardOpen) {
             KeyboardPanel(

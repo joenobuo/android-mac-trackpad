@@ -188,8 +188,12 @@ actor Session {
         onClose(id)
         Task {
             await store.cancelPairing(sessionId: id)
-            // If another session is still authenticated, it owns the shared UI/injector state
-            // now — leave it alone rather than clobbering it.
+            // Held modifiers are per-device state, so release them unconditionally on close —
+            // never leave another device's `mod` hold stuck because this session's peer is
+            // still authenticated.
+            if wasAuthenticated { await injector.releaseHeldModifiers() }
+            // If another session is still authenticated, it owns the rest of the shared
+            // UI/injector state — leave that alone rather than clobbering it.
             if wasAuthenticated, await hasOtherAuthenticated(id) { return }
             if wasAuthenticated { await injector.releaseAll() }
             guard hadPin || hadName else { return }

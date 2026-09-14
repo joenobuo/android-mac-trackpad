@@ -38,4 +38,14 @@ final class KeyMapTests: XCTestCase {
         XCTAssertNil(KeyMap.resolve(k: "あ", mod: ["cmd"]))
         XCTAssertNil(KeyMap.resolve(k: "", mod: []))
     }
+
+    func testModifierKeyTable() {
+        XCTAssertEqual(KeyMap.modifierKey(named: "cmd"), KeyMap.ModifierKey(name: "cmd", code: 55, flag: .maskCommand))
+        XCTAssertEqual(KeyMap.modifierKey(named: "shift")?.code, 56)
+        XCTAssertEqual(KeyMap.modifierKey(named: "opt")?.code, 58)
+        XCTAssertEqual(KeyMap.modifierKey(named: "ctrl")?.code, 59)
+        XCTAssertNil(KeyMap.modifierKey(named: "fn"))
+        XCTAssertEqual(KeyMap.modifierKeys.map(\.name), ["cmd", "shift", "opt", "ctrl"])
+        XCTAssertEqual(KeyMap.flags(for: ["ctrl", "opt"]), [.maskControl, .maskAlternate])
+    }
 }

@@ -28,6 +28,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -49,6 +52,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val networkMonitor = NetworkMonitor(app) { up -> if (up) connection.kick() else connection.onNetworkLost() }
 
     val volumeMapper = VolumeButtonMapper()
+
+    /** Emitted when the window loses focus so the trackpad screen releases held modifiers. */
+    private val _holdReleaseRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val holdReleaseRequests: SharedFlow<Unit> = _holdReleaseRequests.asSharedFlow()
 
     /** True while a volume button is held; disables finger taps so a drag/select can start. */
     var suppressTaps by mutableStateOf(false)
@@ -97,6 +104,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun onVolumeFocusLost() {
         send(volumeMapper.onFocusLost())
         suppressTaps = false
+        _holdReleaseRequests.tryEmit(Unit)
     }
 
     /**

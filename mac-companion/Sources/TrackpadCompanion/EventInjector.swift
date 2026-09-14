@@ -53,21 +53,30 @@ final class EventInjector {
         case let .txt(s):
             await text.inject(text: s)
         case let .key(k, mod):
-            // A bare single character (no modifier) is injected as text so it lands regardless of
-            // the Mac's IME state.
-            if mod.isEmpty, k.count == 1 {
+            // A bare single character (no modifier, nothing held) is injected as text so it lands
+            // regardless of the Mac's IME state. With a held modifier (⌘ held → "@") it must be a
+            // real key stroke so the shortcut fires.
+            if mod.isEmpty, k.count == 1, !text.hasHeld {
                 await text.inject(text: k)
             } else if let stroke = KeyMap.resolve(k: k, mod: mod) {
                 text.press(stroke)
+            } else if k.count == 1, let ch = k.first, let (code, shift) = TextInjector.keyCode(for: ch) {
+                // Not on the ANSI table (e.g. "@" on JIS) — resolve against the active layout so
+                // ⌘@ reaches the key macOS binds "Move focus to next window" to.
+                var f = KeyMap.flags(for: mod)
+                if shift { f.insert(.maskShift) }
+                text.press(KeyStroke(keyCode: code, flags: f))
             } else if k.count == 1 {
                 // A non-ASCII single character sent alongside a modifier (e.g. Android's key chip
-                // routing "あ" through `key {k, mod:["cmd"]}`) has no KeyMap entry — fall back to
-                // text injection rather than silently dropping the character. The modifier is lost,
-                // but at least the character lands.
+                // routing "あ" through `key {k, mod:["cmd"]}`) has no key on the layout — fall back
+                // to text injection rather than silently dropping the character. The modifier is
+                // lost, but at least the character lands.
                 await text.inject(text: k)
             } else {
                 NSLog("EventInjector: unresolvable key %@ mod %@", k, mod.joined(separator: ","))
             }
+        case let .mod(m, state):
+            text.hold(m, down: state == .down)
         case let .zoom(s):
             let n = zoom.feed(scale: s, at: Date().timeIntervalSinceReferenceDate)
             guard n != 0 else { break }
@@ -142,8 +151,16 @@ final class EventInjector {
     func releaseAll() {
         if leftDown { handleMouse(.btn(button: .left, state: .up)) }
         if rightDown { handleMouse(.btn(button: .right, state: .up)) }
+        text.releaseHeld()
         position = nil
         text.restoreInputSourceNow()
+    }
+
+    /// Release only held modifiers (e.g. from `mod`), without touching mouse button state.
+    /// Used when a per-device session closes but another session still owns the shared
+    /// UI/injector state — held modifiers are per-device and must not be orphaned.
+    func releaseHeldModifiers() {
+        text.releaseHeld()
     }
 }
 
