@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - UDP / BLE 経路のフラッシュ間隔は 8 ms のまま。WebSocket 現役時のみ 16 ms(spec §6.2)。
-- Android の OkHttp は既定で TCP_NODELAY なので Android 側の socket オプションは触らない(spec §6.2)。
+- Android 側は OkHttp の `socketFactory` で TCP_NODELAY を明示する(最終レビューで既定が Nagle 有効と判明)。
 - 「起こす」ボタンのコードは削除せず、定数フラグで非表示にする(spec §7)。
 - タイルのラベルは「Mac：スリープ復帰」(全角コロン)(spec §7)。
 - コミットメッセージ末尾に必ず付ける:

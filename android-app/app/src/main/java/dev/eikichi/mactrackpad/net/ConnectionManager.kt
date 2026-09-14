@@ -23,8 +23,11 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 
 sealed interface ConnectionState {
     data class Disconnected(val reason: String? = null) : ConnectionState
@@ -47,6 +50,19 @@ class MoveCoalescer {
         dx = 0f; dy = 0f; dirty = false
         return r
     }
+}
+
+/** OkHttp/JDK leave Nagle on by default; `mv` frames are tiny and latency-bound. */
+private class NoDelaySocketFactory : SocketFactory() {
+    private val delegate = SocketFactory.getDefault()
+    private fun tune(s: Socket) = s.apply { tcpNoDelay = true }
+    override fun createSocket() = tune(delegate.createSocket())
+    override fun createSocket(host: String, port: Int) = tune(delegate.createSocket(host, port))
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int) =
+        tune(delegate.createSocket(host, port, localHost, localPort))
+    override fun createSocket(host: InetAddress, port: Int) = tune(delegate.createSocket(host, port))
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int) =
+        tune(delegate.createSocket(address, port, localAddress, localPort))
 }
 
 /**
@@ -82,6 +98,7 @@ class ConnectionManager(
     private val client = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .socketFactory(NoDelaySocketFactory())
         .build()
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected())

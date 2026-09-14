@@ -129,7 +129,7 @@ Wi-Fi の電波が弱い環境でカーソル移動とスクロールが止ま�
 
 - **バックプレッシャー**: flush 時に `WebSocket.queueSize()` を見て、未送信バイトが残っていれば送らず `coalescer` に溜め続ける。キューが空いた時点で合算した 1 件だけ送る。テストのため `queueSize` の取得は差し替え可能にする。
 - **フラッシュ間隔**: WebSocket が現役段の間だけ 16 ms。UDP / BLE は 8 ms のまま。
-- **Nagle 無効化(Mac)**: `Server.swift` の `NWListener` の TCP オプションに `noDelay = true`。Android の OkHttp は既定で無効化済みのため変更なし。
+- **Nagle 無効化(Mac)**: `Server.swift` の `NWListener` の TCP オプションに `noDelay = true`。Android 側も OkHttp の `socketFactory` で `tcpNoDelay = true` を明示する。
 
 ## 7. 番外: Wake-on-LAN まわり
 
