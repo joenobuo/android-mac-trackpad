@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -49,6 +51,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+/** Edge zone that opens the rail; also the system-gesture exclusion area (≤200dp per side allowed). */
+private val RailZoneWidth = 24.dp
+private val RailZoneHeight = 160.dp
 
 @Composable
 fun TrackpadScreen(
@@ -203,11 +209,15 @@ fun TrackpadScreen(
                     }
                 }
                 .pointerInput(railSide) {
-                    // Edge-swipe to open the rail. A finger that lands within `strip` of the rail
-                    // edge is held back (consumed, buffered) until it either travels `open` inward
-                    // (→ open rail) or does something else (→ replay buffered events into the
-                    // interpreter and stop consuming, so the outer handler takes over seamlessly).
-                    val strip = 16.dp.toPx()
+                    // Edge-swipe to open the rail. A finger that lands in the handle zone (within
+                    // `strip` of the rail edge, vertically centred, `zoneHeight` tall) is held back
+                    // (consumed, buffered) until it either travels `open` inward (→ open rail) or
+                    // does something else (→ replay buffered events into the interpreter and stop
+                    // consuming, so the outer handler takes over seamlessly). The zone matches the
+                    // systemGestureExclusion box below, so the system back gesture keeps the rest
+                    // of the edge and never fires from inside the zone.
+                    val strip = RailZoneWidth.toPx()
+                    val zoneHalf = RailZoneHeight.toPx() / 2f
                     val open = 24.dp.toPx()
                     awaitPointerEventScope {
                         var pending: PointerId? = null
@@ -228,7 +238,8 @@ fun TrackpadScreen(
                                 val c = ev.changes.singleOrNull() ?: continue
                                 if (!c.changedToDown()) continue
                                 val inStrip = if (railSide == RailSide.RIGHT) c.position.x >= size.width - strip else c.position.x <= strip
-                                if (!inStrip) continue
+                                val inZone = abs(c.position.y - size.height / 2f) <= zoneHalf
+                                if (!inStrip || !inZone) continue
                                 // The outer handler's stopInertia() never runs for this down (we
                                 // consume it), so cancel any decaying fling here instead.
                                 stopInertia()
@@ -275,12 +286,19 @@ fun TrackpadScreen(
                 },
         ) {
             PadHint(Modifier.align(Alignment.BottomCenter))
-            RailHandle(
-                held = heldAny,
-                modifier = Modifier
+            // Handle zone: the only part of the edge that opens the rail. Excluded from the system
+            // back gesture (Android 10+ honours up to 200dp per side); elsewhere the edge behaves
+            // as before, so the OS back gesture still works there.
+            Box(
+                Modifier
                     .align(if (railSide == RailSide.RIGHT) Alignment.CenterEnd else Alignment.CenterStart)
-                    .padding(horizontal = 6.dp),
-            )
+                    .width(RailZoneWidth)
+                    .height(RailZoneHeight)
+                    .systemGestureExclusion(),
+                contentAlignment = Alignment.Center,
+            ) {
+                RailHandle(held = heldAny)
+            }
             if (railOpen) {
                 // Scrim: swallow every pad event while the rail is open; a tap outside closes it
                 // unless a modifier is held (closing would orphan the hold).

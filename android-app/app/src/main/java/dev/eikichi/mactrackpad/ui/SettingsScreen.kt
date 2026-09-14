@@ -130,7 +130,7 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "パッドの端から内側へスワイプすると出ます。修飾キーは長押しで押したままにできます",
+                        "パッド端の中央にあるハンドル線から内側へスワイプすると出ます。修飾キーは長押しで押したままにできます",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
