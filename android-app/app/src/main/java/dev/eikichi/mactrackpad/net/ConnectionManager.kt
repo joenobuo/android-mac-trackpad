@@ -71,6 +71,8 @@ class ConnectionManager(
     companion object {
         private const val TAG = "Conn"
         const val FLUSH_MS = 8L
+        /** Flush period while `mv` rides the WebSocket. Fewer, larger frames stall less on a lossy TCP link. */
+        const val WS_FLUSH_MS = 16L
         const val PING_MS = 5000L
         /** Errors that mean retrying cannot help; never auto-reconnect after these. */
         private val FATAL_CODES = setOf("badToken", "badVersion", "protocol")
@@ -202,11 +204,20 @@ class ConnectionManager(
         _state.value = ConnectionState.Connected(hostName)
         flushJob?.cancel()
         flushJob = scope.launch(conn) {
+            // WebSocket path: only hand OkHttp a frame when its send queue is empty, otherwise the
+            // deltas keep summing in the coalescer (see MoveFlusher).
+            val wsFlusher = MoveFlusher(
+                coalescer,
+                queuedBytes = { socket?.queueSize() ?: 0L },
+            ) { dx, dy -> socket?.send(Wire.encode(Message.Mv(dx, dy))) }
             while (isActive) {
-                delay(FLUSH_MS)
-                coalescer.drain()?.let { (dx, dy) ->
-                    val u = udp
-                    if (u != null && _udpActive.value) u.sendMv(dx, dy) else socket?.send(Wire.encode(Message.Mv(dx, dy)))
+                // Local val so the null check smart-casts below.
+                val u = udp?.takeIf { _udpActive.value }
+                delay(if (u != null) FLUSH_MS else WS_FLUSH_MS)
+                if (u != null) {
+                    coalescer.drain()?.let { (dx, dy) -> u.sendMv(dx, dy) }
+                } else {
+                    wsFlusher.flush()
                 }
             }
         }
