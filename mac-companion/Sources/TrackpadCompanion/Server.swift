@@ -33,7 +33,11 @@ final class Server: @unchecked Sendable {
     @MainActor
     func start() {
         guard listener == nil else { return }
-        let params = NWParameters.tcp
+        // Nagle off: `mv` frames are tiny and latency-bound; coalescing them on the Mac side only
+        // adds delay when the phone is already on the slow WebSocket path.
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let params = NWParameters(tls: nil, tcp: tcp)
         params.allowLocalEndpointReuse = true
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
