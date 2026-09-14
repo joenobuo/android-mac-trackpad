@@ -13,3 +13,4 @@ android-app/*.iml
 android-app/app/*.iml
 # OS
 .DS_Store
+.worktrees/
