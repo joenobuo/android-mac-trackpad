@@ -53,7 +53,8 @@ class MoveCoalescer {
  * Owns the WebSocket to the Mac. Every piece of mutable state below is confined to [conn], a
  * single-threaded dispatcher: OkHttp callbacks, public entry points and the flush/ping loops all
  * hop onto it before touching anything, so there is exactly one mutation context. The only
- * exception is [coalescer], which is internally `@Synchronized` and fed straight from the UI.
+ * exception is [coalescer] (and [scrCoalescer]), which are internally `@Synchronized` and fed
+ * straight from the UI.
  */
 class ConnectionManager(
     private val scope: CoroutineScope,
@@ -111,6 +112,7 @@ class ConnectionManager(
     @Volatile private var shuttingDown = false
 
     private val coalescer = MoveCoalescer()
+    private val scrCoalescer = MoveCoalescer()
 
     private val _udpActive = MutableStateFlow(false)
     val udpActive: StateFlow<Boolean> = _udpActive
@@ -205,11 +207,19 @@ class ConnectionManager(
         flushJob?.cancel()
         flushJob = scope.launch(conn) {
             // WebSocket path: only hand OkHttp a frame when its send queue is empty, otherwise the
-            // deltas keep summing in the coalescer (see MoveFlusher).
+            // deltas keep summing in the coalescer (see MoveFlusher). Both mv and scr are
+            // back-pressured this way so neither replays stale motion once the queue clears.
             val wsFlusher = MoveFlusher(
                 coalescer,
+                // Fail open: with no socket this loop is already being cancelled by closed() on
+                // the same dispatcher, so treating "no socket" as "queue empty" drops at most one
+                // stale delta rather than hoarding it for replay after reconnect.
                 queuedBytes = { socket?.queueSize() ?: 0L },
             ) { dx, dy -> socket?.send(Wire.encode(Message.Mv(dx, dy))) }
+            val wsScrFlusher = MoveFlusher(
+                scrCoalescer,
+                queuedBytes = { socket?.queueSize() ?: 0L },
+            ) { dx, dy -> socket?.send(Wire.encode(Message.Scr(dx, dy))) }
             while (isActive) {
                 delay(if (udp != null && _udpActive.value) FLUSH_MS else WS_FLUSH_MS)
                 // Re-read after the delay: UDP may have been torn down while we slept, and the
@@ -218,8 +228,12 @@ class ConnectionManager(
                 val u = udp?.takeIf { _udpActive.value }
                 if (u != null) {
                     coalescer.drain()?.let { (dx, dy) -> u.sendMv(dx, dy) }
+                    // A scroll delta may have been parked in scrCoalescer while we were on the
+                    // WebSocket; don't strand it now that UDP is back.
+                    scrCoalescer.drain()?.let { (dx, dy) -> u.sendScr(dx, dy) }
                 } else {
                     wsFlusher.flush()
+                    wsScrFlusher.flush()
                 }
             }
         }
@@ -365,7 +379,7 @@ class ConnectionManager(
         scope.launch(conn) {
             if (m is Message.Scr) {
                 val u = udp
-                if (u != null && _udpActive.value) u.sendScr(m.dx, m.dy) else socket?.send(Wire.encode(m))
+                if (u != null && _udpActive.value) u.sendScr(m.dx, m.dy) else scrCoalescer.add(m.dx, m.dy)
             } else {
                 socket?.send(Wire.encode(m))
             }

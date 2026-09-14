@@ -1,10 +1,11 @@
 package dev.eikichi.mactrackpad.net
 
 /**
- * Drains [coalescer] onto a byte-stream transport only when that transport has nothing queued.
- * While the socket is backed up (TCP retransmits on a weak link) the deltas keep summing in the
- * coalescer, so when the queue clears exactly one `mv` carrying the whole accumulated movement goes
- * out. Without this the queue grows without bound and the cursor replays stale motion for seconds.
+ * Drains [coalescer] (cursor `mv` deltas, or `scr` scroll deltas) onto a byte-stream transport
+ * only when that transport has nothing queued. While the socket is backed up (TCP retransmits on
+ * a weak link) the deltas keep summing in the coalescer, so when the queue clears exactly one
+ * frame carrying the whole accumulated movement goes out. Without this the queue grows without
+ * bound and the cursor/scroll replays stale motion for seconds.
  */
 class MoveFlusher(
     private val coalescer: MoveCoalescer,
