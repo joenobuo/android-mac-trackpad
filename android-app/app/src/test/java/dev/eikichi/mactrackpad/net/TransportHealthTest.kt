@@ -104,4 +104,16 @@ class TransportHealthTest {
         assertTrue(h.onTick(14_000))
         assertEquals(HealthState.DOWN, h.state)
     }
+
+    @Test
+    fun pongWithTwoPingsOutstandingCountsAsSlow() {
+        val h = TransportHealth(); h.onTick(0); h.onPong(50)
+        // Three rounds of: ping unanswered through a whole heartbeat, second ping goes out, then the
+        // pong arrives 50 ms after the newer ping. The apparent rtt is 50 ms but a ping was ≥2 s late.
+        h.onTick(2_000); h.onTick(4_000); h.onPong(4_050)
+        h.onTick(6_000); h.onTick(8_000); h.onPong(8_050)
+        assertEquals(HealthState.HEALTHY, h.state)     // 2 slow in a row, not yet 3
+        h.onTick(10_000); h.onTick(12_000); h.onPong(12_050)
+        assertEquals(HealthState.DEGRADED, h.state)
+    }
 }

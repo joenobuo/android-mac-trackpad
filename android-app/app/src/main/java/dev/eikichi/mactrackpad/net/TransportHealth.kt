@@ -36,10 +36,12 @@ class TransportHealth(
     }
 
     fun onPong(nowMs: Long) {
+        // Pongs carry no id. With more than one ping outstanding, whichever this answers, a ping
+        // was at least a heartbeat late (or lost), so count it as slow rather than trust the
+        // apparent round trip to the newest ping.
+        val slow = unanswered > 1 || (lastPingAt >= 0 && nowMs - lastPingAt > degradedRttMs)
         unanswered = 0
-        // Round trip measured against the most recent ping; a pong answering an older ping only
-        // looks slower, which errs toward Degraded, never toward Healthy.
-        slowStreak = if (lastPingAt >= 0 && nowMs - lastPingAt > degradedRttMs) slowStreak + 1 else 0
+        slowStreak = if (slow) slowStreak + 1 else 0
         state = if (slowStreak >= degradedCount) HealthState.DEGRADED else HealthState.HEALTHY
     }
 
