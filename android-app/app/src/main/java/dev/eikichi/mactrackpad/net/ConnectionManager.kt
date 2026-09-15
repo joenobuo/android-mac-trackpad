@@ -247,12 +247,14 @@ class ConnectionManager(
     private fun onReady(hostName: String) {
         policy.onSuccess()
         missedPongs = 0
+        // Fresh session: anything left over from before the (re)connect would replay as one
+        // stale jump on the first tick. Drained here, before the state flip below, because
+        // move() only starts feeding the coalescer once state is Connected — draining after the
+        // flip could race a just-arrived real delta and throw it away along with the stale one.
+        coalescer.drain(); scrCoalescer.drain()
         _state.value = ConnectionState.Connected(hostName)
         flushJob?.cancel()
         flushJob = scope.launch(conn) {
-            // Fresh session: anything left over from before the (re)connect would replay as one
-            // stale jump on the first tick.
-            coalescer.drain(); scrCoalescer.drain()
             // WebSocket path: only hand OkHttp a frame when its send queue is empty, otherwise the
             // deltas keep summing in the coalescer (see MoveFlusher). Both mv and scr are
             // back-pressured this way so neither replays stale motion once the queue clears.

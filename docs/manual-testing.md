@@ -2,6 +2,8 @@
 
 各フェーズ完了時に実機で確認する。Mac 側: `cd mac-companion && scripts/bundle-app.sh && open build/MacTrackpadCompanion.app`。Android 側: `cd android-app && ./gradlew :app:installDebug`。
 
+（Transport Ladder 2 以降: 「· UDP」「⚡」はヘッダー右端のラベル `UDP`（色付き）に、消灯は `WS`（灰色）に読み替える）
+
 ## Phase 1: 疎通
 
 - [ ] Mac アプリ初回起動でアクセシビリティ権限のダイアログが出る。許可して再起動するとダイアログが出ない
@@ -111,7 +113,6 @@ Mac 側の準備: 再ビルド後は `tccutil reset Accessibility dev.eikichi.ma
 - [ ] Finder のアイコン表示でも ⌘= / ⌘- でサイズが変わる（キー方式のため、⌘= に反応しないアプリでは効かないのは仕様）
 
 ### UDP 移動（Wi-Fi 経由の実 IP でペアリングした状態で）
-（Transport Ladder 2 以降: 「· UDP」「⚡」はヘッダー右端のラベル `UDP`（色付き）に、消灯は `WS`（灰色）に読み替える）
 - [ ] 接続直後にヘッダが「● <Mac名> · UDP」になる
 - [ ] カーソルが滑らかに動く（TCP と比べて体感で悪化していない）
 - [ ] 設定の「移動を UDP で送る」を OFF → ヘッダから「· UDP」が消え、カーソルは引き続き動く（TCP）。ON に戻すと「· UDP」が復活する
@@ -153,7 +154,6 @@ Mac 側の準備: 再ビルド後は `tccutil reset Accessibility dev.eikichi.ma
 
 - [ ] 接続直後 1 秒以内にヘッダーのラベルが `UDP` になる（降格を経験していない段は即昇格）
 - [ ] 設定で UDP を OFF → `WS`、ON → `UDP`
-- [ ] Android を機内モードに 10 秒 → `WS` に落ちる（6〜8 秒）。解除後、UDP の pong が 5 回連続で返り、降格から 10 秒以上経つと `UDP` に戻る（目安 10〜15 秒）
+- [ ] Android を機内モードに 10 秒 → WebSocket ごと切れて「未接続 · 再接続中」になり、解除後に再接続して `UDP` が即（1 秒以内）付く（再接続でラダーがリセットされる）。UDP だけを止めた場合（Mac 側で 47800/udp をファイアウォールで塞ぐ等）は `WS` に落ち、UDP の pong が 5 回連続で返り、降格から 10 秒以上経つと `UDP` に戻る
 - [ ] `WS` の間もカーソルとスクロールが動く
-- [ ] Mac アプリを再起動して自動再接続 → `UDP` が即（1 秒以内）付く（再接続でラダーがリセットされる）
 - [ ] 再接続直後にカーソルが一瞬飛ばない（切断前に溜まった移動が捨てられている）
