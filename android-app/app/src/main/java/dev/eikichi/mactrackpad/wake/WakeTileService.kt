@@ -11,10 +11,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/** Quick-settings tile "Macを起こす": observes the process-wide [WakeRunner] so the wake survives
+/** Quick-settings tile "Mac：スリープ復帰": observes the process-wide [WakeRunner] so the wake survives
  * the tile being unbound/destroyed when the quick-settings panel closes. */
 class WakeTileService : TileService() {
-    companion object { private const val LABEL = "Macを起こす" }
+    companion object { private const val LABEL = "Mac：スリープ復帰" }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var collectJob: Job? = null
 

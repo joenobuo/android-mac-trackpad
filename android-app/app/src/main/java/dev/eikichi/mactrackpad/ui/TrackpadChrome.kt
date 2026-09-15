@@ -42,6 +42,12 @@ import androidx.compose.ui.unit.dp
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.wake.WakeState
 
+/**
+ * The top bar got crowded once the shortcut-rail button landed, so the wake button is hidden for
+ * now; waking is done from the quick-settings tile. Kept behind a flag so it can come back.
+ */
+private const val SHOW_WAKE_BUTTON = false
+
 /** Compact header: connection status pill on the left, actions on the right. */
 @Composable
 fun TrackpadTopBar(
@@ -98,7 +104,7 @@ fun TrackpadTopBar(
             }
         }
         Spacer(Modifier.width(8.dp))
-        if (!connected) {
+        if (SHOW_WAKE_BUTTON && !connected) {
             FilledTonalButton(
                 onClick = onWake,
                 enabled = wakeState !is WakeState.Working,

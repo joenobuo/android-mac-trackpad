@@ -23,8 +23,11 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 
 sealed interface ConnectionState {
     data class Disconnected(val reason: String? = null) : ConnectionState
@@ -50,10 +53,33 @@ class MoveCoalescer {
 }
 
 /**
+ * Tunes sockets for low-latency control frames: disables Nagle and shrinks the send buffer.
+ * Nagle is off because `mv` frames are tiny. The send buffer is set to 4 KB (kernel may double it)
+ * so that a stalled link shows up in OkHttp's `queueSize()` within a few frames instead of after
+ * tens of KB, allowing `MoveFlusher`'s back-pressure to engage promptly. All frames on this socket
+ * are small JSON messages, so the tiny buffer costs nothing on a healthy LAN.
+ */
+private class TunedSocketFactory : SocketFactory() {
+    private val delegate = SocketFactory.getDefault()
+    private fun tune(s: Socket) = s.apply {
+        tcpNoDelay = true
+        sendBufferSize = 4096
+    }
+    override fun createSocket() = tune(delegate.createSocket())
+    override fun createSocket(host: String, port: Int) = tune(delegate.createSocket(host, port))
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int) =
+        tune(delegate.createSocket(host, port, localHost, localPort))
+    override fun createSocket(host: InetAddress, port: Int) = tune(delegate.createSocket(host, port))
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int) =
+        tune(delegate.createSocket(address, port, localAddress, localPort))
+}
+
+/**
  * Owns the WebSocket to the Mac. Every piece of mutable state below is confined to [conn], a
  * single-threaded dispatcher: OkHttp callbacks, public entry points and the flush/ping loops all
  * hop onto it before touching anything, so there is exactly one mutation context. The only
- * exception is [coalescer], which is internally `@Synchronized` and fed straight from the UI.
+ * exception is [coalescer] (and [scrCoalescer]), which are internally `@Synchronized` and fed
+ * straight from the UI.
  */
 class ConnectionManager(
     private val scope: CoroutineScope,
@@ -71,6 +97,8 @@ class ConnectionManager(
     companion object {
         private const val TAG = "Conn"
         const val FLUSH_MS = 8L
+        /** Flush period while `mv` rides the WebSocket. Fewer, larger frames stall less on a lossy TCP link. */
+        const val WS_FLUSH_MS = 16L
         const val PING_MS = 5000L
         /** Errors that mean retrying cannot help; never auto-reconnect after these. */
         private val FATAL_CODES = setOf("badToken", "badVersion", "protocol")
@@ -79,6 +107,7 @@ class ConnectionManager(
     private val client = OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .socketFactory(TunedSocketFactory())
         .build()
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected())
@@ -109,6 +138,7 @@ class ConnectionManager(
     @Volatile private var shuttingDown = false
 
     private val coalescer = MoveCoalescer()
+    private val scrCoalescer = MoveCoalescer()
 
     private val _udpActive = MutableStateFlow(false)
     val udpActive: StateFlow<Boolean> = _udpActive
@@ -202,11 +232,34 @@ class ConnectionManager(
         _state.value = ConnectionState.Connected(hostName)
         flushJob?.cancel()
         flushJob = scope.launch(conn) {
+            // WebSocket path: only hand OkHttp a frame when its send queue is empty, otherwise the
+            // deltas keep summing in the coalescer (see MoveFlusher). Both mv and scr are
+            // back-pressured this way so neither replays stale motion once the queue clears.
+            val wsFlusher = MoveFlusher(
+                coalescer,
+                // Fail open: with no socket this loop is already being cancelled by closed() on
+                // the same dispatcher, so treating "no socket" as "queue empty" drops at most one
+                // stale delta rather than hoarding it for replay after reconnect.
+                queuedBytes = { socket?.queueSize() ?: 0L },
+            ) { dx, dy -> socket?.send(Wire.encode(Message.Mv(dx, dy))) }
+            val wsScrFlusher = MoveFlusher(
+                scrCoalescer,
+                queuedBytes = { socket?.queueSize() ?: 0L },
+            ) { dx, dy -> socket?.send(Wire.encode(Message.Scr(dx, dy))) }
             while (isActive) {
-                delay(FLUSH_MS)
-                coalescer.drain()?.let { (dx, dy) ->
-                    val u = udp
-                    if (u != null && _udpActive.value) u.sendMv(dx, dy) else socket?.send(Wire.encode(Message.Mv(dx, dy)))
+                delay(if (udp != null && _udpActive.value) FLUSH_MS else WS_FLUSH_MS)
+                // Re-read after the delay: UDP may have been torn down while we slept, and the
+                // delta must not be drained into a dead channel. Local val so the null check
+                // smart-casts.
+                val u = udp?.takeIf { _udpActive.value }
+                if (u != null) {
+                    coalescer.drain()?.let { (dx, dy) -> u.sendMv(dx, dy) }
+                    // A scroll delta may have been parked in scrCoalescer while we were on the
+                    // WebSocket; don't strand it now that UDP is back.
+                    scrCoalescer.drain()?.let { (dx, dy) -> u.sendScr(dx, dy) }
+                } else {
+                    wsFlusher.flush()
+                    wsScrFlusher.flush()
                 }
             }
         }
@@ -352,7 +405,7 @@ class ConnectionManager(
         scope.launch(conn) {
             if (m is Message.Scr) {
                 val u = udp
-                if (u != null && _udpActive.value) u.sendScr(m.dx, m.dy) else socket?.send(Wire.encode(m))
+                if (u != null && _udpActive.value) u.sendScr(m.dx, m.dy) else scrCoalescer.add(m.dx, m.dy)
             } else {
                 socket?.send(Wire.encode(m))
             }
