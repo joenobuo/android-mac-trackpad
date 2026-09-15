@@ -116,4 +116,15 @@ class TransportHealthTest {
         h.onTick(10_000); h.onTick(12_000); h.onPong(12_050)
         assertEquals(HealthState.DEGRADED, h.state)
     }
+
+    @Test
+    fun pongWithNoPingOutstandingIsNeutral() {
+        val h = TransportHealth(); h.onTick(0); h.onPong(50)
+        h.onTick(2_000); h.onPong(2_200)   // slow 1
+        h.onTick(4_000); h.onPong(4_200)   // slow 2
+        h.onPong(9_000)                    // out-of-band pong: 5 s after the last heartbeat ping, nothing outstanding
+        assertEquals(HealthState.HEALTHY, h.state)
+        h.onTick(10_000); h.onPong(10_200) // slow again — streak restarted by the neutral pong
+        assertEquals(HealthState.HEALTHY, h.state)
+    }
 }

@@ -37,9 +37,11 @@ class TransportHealth(
 
     fun onPong(nowMs: Long) {
         // Pongs carry no id. With more than one ping outstanding, whichever this answers, a ping
-        // was at least a heartbeat late (or lost), so count it as slow rather than trust the
-        // apparent round trip to the newest ping.
-        val slow = unanswered > 1 || (lastPingAt >= 0 && nowMs - lastPingAt > degradedRttMs)
+        // was at least a heartbeat late (or lost), so count it as slow. With none outstanding
+        // (an out-of-band ping from kick(), or a duplicate pong) there is nothing to measure, so
+        // it is neutral rather than judged against a stale heartbeat ping.
+        val slow = unanswered > 1 ||
+            (unanswered == 1 && lastPingAt >= 0 && nowMs - lastPingAt > degradedRttMs)
         unanswered = 0
         slowStreak = if (slow) slowStreak + 1 else 0
         state = if (slowStreak >= degradedCount) HealthState.DEGRADED else HealthState.HEALTHY
