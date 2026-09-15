@@ -48,9 +48,9 @@ Wi-Fi の電波が弱い環境でカーソル移動とスクロールが止ま�
 
 - `net/TransportLadder`: `mv` / `scr` の送り先を決める。優先順は `Udp > Ble > WebSocket`。
 - 各段は共通インターフェース `MoveTransport` を実装する。
-  - `start()` / `stop()`
-  - `sendMv(dx, dy)` / `sendScr(...)`
-  - `health: StateFlow<TransportHealth>`(`Healthy` / `Degraded` / `Down`)
+  - `sendMv(dx, dy)` / `sendScr(dx, dy)` / `sendPing()` / `close()`
+  - 健康状態は段ごとの `TransportHealth`(`Healthy / Degraded / Down`)が持ち、`TransportLadder.report(tier, state, now)` で報告する
+  - `start()` / `stop()` は 2 つ目の実装(BLE、ブランチ 3)と一緒に足す
 - 既存の `UdpHealth` は段ごとに共通化した `TransportHealth`(ハートビート状態機械)として再利用し、UDP 段と BLE 段の両方で使う。
 - WebSocket 段はセッションの本線(認証、キー入力、ジェスチャ)であり続ける。段の一つであると同時に常に存在する土台。WebSocket 自体が切れた場合は従来どおりの再接続処理(`ReconnectPolicy`)で、ラダーはリセットされる。
 
@@ -66,6 +66,7 @@ Wi-Fi の電波が弱い環境でカーソル移動とスクロールが止ま�
 - 現役の段が `Down` または `Degraded` になったら、即座に次に優先度が高い `Healthy` な段へ降格する。すべて非 Healthy なら WebSocket。
 - 現役でない上位の段もハートビートを流し続ける(ウォームスタンバイ)。
 - 昇格条件: 上位の段が連続 5 回(約 10 秒)`Healthy` を報告し、かつ直近の降格から 10 秒以上経過している。
+- 明確化(ブランチ 2 実装時): 一度も降格していない段は最初の Healthy で即昇格する(接続直後 1 秒以内に UDP が付く現状の体験を維持するため)。上記の「連続 5 回 + 10 秒」は降格を経験した段にだけ課す。
 - 降格・昇格のたびに現役段を `StateFlow<ActiveTier>` で公開し、UI とログに出す。
 
 ### 4.4 UI
