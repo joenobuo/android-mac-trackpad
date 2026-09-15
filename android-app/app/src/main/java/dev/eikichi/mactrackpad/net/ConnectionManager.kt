@@ -142,6 +142,10 @@ class ConnectionManager(
     private val coalescer = MoveCoalescer()
     private val scrCoalescer = MoveCoalescer()
 
+    private val _activeTier = MutableStateFlow(Tier.WS)
+    /** Which tier currently carries `mv`/`scr`; drives the header label. */
+    val activeTier: StateFlow<Tier> = _activeTier
+
     /**
      * The transport that should carry `mv`/`scr` right now, or null for the WebSocket floor.
      * The single place that maps the ladder's verdict onto a live channel; read it fresh before
@@ -153,13 +157,9 @@ class ConnectionManager(
     }
 
     /** Runs on [conn]: feeds one tier's health into the ladder and publishes the verdict. */
-    private fun publish(tier: Tier, nowMs: Long) {
-        _activeTier.value = ladder.report(tier, udpHealth.state, nowMs)
+    private fun publish(tier: Tier, health: TransportHealth, nowMs: Long) {
+        _activeTier.value = ladder.report(tier, health.state, nowMs)
     }
-
-    private val _activeTier = MutableStateFlow(Tier.WS)
-    /** Which tier currently carries `mv`/`scr`; drives the header label. */
-    val activeTier: StateFlow<Tier> = _activeTier
 
     fun connect(host: String, port: Int, token: String?) {
         scope.launch(conn) {
@@ -325,7 +325,7 @@ class ConnectionManager(
                                     if (me != null && udp === me) {
                                         val now = clock()
                                         udpHealth.onPong(now)
-                                        publish(Tier.UDP, now)
+                                        publish(Tier.UDP, udpHealth, now)
                                     }
                                 }
                             }.also { holder[0] = it }
@@ -348,7 +348,7 @@ class ConnectionManager(
                                 if (udpHealth.onTick(now)) udp?.sendPing()
                                 // onTick only ever moves the state toward DOWN; report that edge
                                 // so the ladder demotes without waiting for a pong that won't come.
-                                if (!wasDown && udpHealth.state == HealthState.DOWN) publish(Tier.UDP, now)
+                                if (!wasDown && udpHealth.state == HealthState.DOWN) publish(Tier.UDP, udpHealth, now)
                                 delay(500)
                             }
                         }
