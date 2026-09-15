@@ -26,9 +26,37 @@ class TransportLadderTest {
     }
 
     @Test
-    fun degradedDemotesToo() {
+    fun degradedWithOnlyWebSocketBelowStaysPut() {
         val l = TransportLadder(); l.report(Tier.UDP, H, 0)
-        assertEquals(Tier.WS, l.report(Tier.UDP, D, 1_000))
+        assertEquals(Tier.UDP, l.report(Tier.UDP, D, 1_000))
+    }
+
+    @Test
+    fun degradedDemotesOntoAHealthyLowerTier() {
+        val l = TransportLadder(); l.report(Tier.BLE, H, 0); l.report(Tier.UDP, H, 100)
+        assertEquals(Tier.BLE, l.report(Tier.UDP, D, 1_000))
+    }
+
+    @Test
+    fun downStillDemotesToWebSocketWhenNothingElseIsHealthy() {
+        val l = TransportLadder(); l.report(Tier.UDP, H, 0)
+        assertEquals(Tier.WS, l.report(Tier.UDP, X, 1_000))
+    }
+
+    @Test
+    fun webSocketReportsAreIgnored() {
+        val l = TransportLadder(); l.report(Tier.UDP, H, 0)
+        assertEquals(Tier.UDP, l.report(Tier.WS, X, 1_000))
+        assertEquals(Tier.UDP, l.active)
+    }
+
+    @Test
+    fun demotionFallsToAPreviouslyDemotedLowerTierWithoutHysteresis() {
+        val l = TransportLadder()
+        l.report(Tier.BLE, H, 0); l.report(Tier.BLE, X, 100)      // BLE demoted once
+        l.report(Tier.UDP, H, 200)                                // UDP takes over
+        l.report(Tier.BLE, H, 300)                                // BLE healthy again but not trusted yet
+        assertEquals(Tier.BLE, l.report(Tier.UDP, X, 1_000))      // falling onto it needs no hold-down
     }
 
     @Test

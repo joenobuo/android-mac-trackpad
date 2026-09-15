@@ -4,8 +4,9 @@ package dev.eikichi.mactrackpad.net
 enum class Tier(val label: String) { UDP("UDP"), BLE("BT"), WS("WS") }
 
 /**
- * Picks which tier carries cursor and scroll traffic. [Tier.WS] is the always-present floor and
- * is never reported. Any other tier is adopted as soon as it first reports
+ * Picks which tier carries cursor and scroll traffic. [Tier.WS] is the always-present floor;
+ * reports for it are ignored since it has no health to track. Any other tier is adopted as soon
+ * as it first reports
  * [HealthState.HEALTHY]; once it has been demoted (a [HealthState.DOWN] or
  * [HealthState.DEGRADED] report while active) it must report healthy [promoteAfter] times in a
  * row and wait [holdDownMs] after the demotion before it is trusted again, so a flapping link
@@ -23,11 +24,18 @@ class TransportLadder(
     private val demotedAt = HashMap<Tier, Long>()
 
     fun report(tier: Tier, state: HealthState, nowMs: Long): Tier {
-        require(tier != Tier.WS) { "WS is the floor and has no health" }
+        if (tier == Tier.WS) return active
         known[tier] = state
         if (state == HealthState.HEALTHY) {
             healthyStreak[tier] = (healthyStreak[tier] ?: 0) + 1
         } else {
+            // Degraded is a quality signal, not a liveness one. If the only rung below is the
+            // TCP floor, moving there would make latency worse, so ride it out until the tier
+            // actually goes Down. (Once a BLE rung reports Healthy, Degraded demotes onto it.)
+            if (state == HealthState.DEGRADED && tier == active && bestHealthyBelow(tier) == Tier.WS) {
+                healthyStreak[tier] = 0
+                return active
+            }
             healthyStreak[tier] = 0
             // A tier that is failing while inactive but has already been demoted once keeps
             // pushing its hold-down window forward; otherwise a flapping link could re-promote
@@ -47,7 +55,7 @@ class TransportLadder(
     }
 
     private fun bestHealthyBelow(tier: Tier): Tier =
-        Tier.values().firstOrNull { it.ordinal > tier.ordinal && it != Tier.WS && known[it] == HealthState.HEALTHY }
+        Tier.entries.firstOrNull { it.ordinal > tier.ordinal && it != Tier.WS && known[it] == HealthState.HEALTHY }
             ?: Tier.WS
 
     fun reset() { active = Tier.WS; known.clear(); healthyStreak.clear(); demotedAt.clear() }
