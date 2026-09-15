@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardCommandKey
 import androidx.compose.material.icons.outlined.KeyboardHide
@@ -37,9 +36,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.eikichi.mactrackpad.net.ConnectionState
+import dev.eikichi.mactrackpad.net.Tier
 import dev.eikichi.mactrackpad.wake.WakeState
 
 /**
@@ -54,7 +56,7 @@ fun TrackpadTopBar(
     state: ConnectionState,
     hostName: String,
     wakeState: WakeState,
-    udpActive: Boolean,
+    activeTier: Tier,
     keyboardOpen: Boolean,
     onWake: () -> Unit,
     onToggleKeyboard: () -> Unit,
@@ -94,11 +96,16 @@ fun TrackpadTopBar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (connected && udpActive) {
+                if (connected) {
                     Spacer(Modifier.width(6.dp))
-                    Icon(
-                        Icons.Outlined.Bolt, contentDescription = "UDP",
-                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp),
+                    // Which tier carries the cursor right now. A fast tier is tinted so the
+                    // fallback to the WebSocket floor is visible at a glance.
+                    Text(
+                        activeTier.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (activeTier == Tier.WS) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.semantics { contentDescription = "transport ${activeTier.label}" },
                     )
                 }
             }
