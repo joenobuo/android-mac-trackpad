@@ -82,4 +82,20 @@ class TransportLadderTest {
         assertEquals(Tier.WS, l.active)
         assertEquals(Tier.UDP, l.report(Tier.UDP, H, 2_000))   // instant again: never demoted since reset
     }
+
+    @Test
+    fun failingWhileInactiveRestartsTheHoldDown() {
+        val l = TransportLadder(); l.report(Tier.UDP, H, 0); l.report(Tier.UDP, X, 1_000)   // demoted at 1 s
+        l.report(Tier.UDP, X, 20_000)                                                     // fails again while inactive
+        for (t in listOf(20_100L, 20_200L, 20_300L, 20_400L, 20_500L)) assertEquals(Tier.WS, l.report(Tier.UDP, H, t))
+        assertEquals(Tier.WS, l.report(Tier.UDP, H, 29_000))    // < 10 s since the latest failure
+        assertEquals(Tier.UDP, l.report(Tier.UDP, H, 30_000))   // hold-down measured from 20 s
+    }
+
+    @Test
+    fun neverAdoptedTierFailingWhileInactiveStillAdoptsInstantly() {
+        val l = TransportLadder()
+        l.report(Tier.UDP, X, 0)                                  // probe failed before first adoption
+        assertEquals(Tier.UDP, l.report(Tier.UDP, H, 500))        // no hold-down: it was never demoted
+    }
 }

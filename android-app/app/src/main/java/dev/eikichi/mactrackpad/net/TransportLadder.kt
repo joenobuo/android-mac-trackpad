@@ -29,7 +29,12 @@ class TransportLadder(
             healthyStreak[tier] = (healthyStreak[tier] ?: 0) + 1
         } else {
             healthyStreak[tier] = 0
-            if (tier == active) { demotedAt[tier] = nowMs; active = bestHealthyBelow(tier) }
+            // A tier that is failing while inactive but has already been demoted once keeps
+            // pushing its hold-down window forward; otherwise a flapping link could re-promote
+            // moments after its latest failure. A tier that has never been active stays
+            // unrecorded so its first adoption is still instant.
+            if (tier == active || demotedAt.containsKey(tier)) demotedAt[tier] = nowMs
+            if (tier == active) active = bestHealthyBelow(tier)
             return active
         }
         if (tier.ordinal < active.ordinal && trusted(tier, nowMs)) active = tier
