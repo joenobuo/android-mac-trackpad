@@ -89,6 +89,7 @@ class ConnectionManager(
     injectedConn: CoroutineDispatcher? = null,
     private val resolveHost: (suspend (hostName: String) -> String?)? = null,
     private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    private val bleFactory: ((bleId: String, sid: String, onReady: () -> Unit, onPong: () -> Unit, onLost: () -> Unit) -> BleChannel?)? = null,
 ) {
     /** Owned (and closed by [shutdown]) only when the caller did not inject a dispatcher. */
     private val ownsDispatcher = injectedConn == null
@@ -130,9 +131,14 @@ class ConnectionManager(
     private val udpHealth = TransportHealth()
     private val bleHealth = TransportHealth()
     private val ladder = TransportLadder()
-    /** BLE tier channel; null until a BleChannel is adopted (Task 6). */
+    /** BLE tier channel; null until a BleChannel is adopted. */
     @Volatile private var ble: MoveTransport? = null
     @Volatile private var udpHeartbeat: Job? = null
+    private var bleEnabled = false
+    private var bleId: String? = null
+    @Volatile private var bleJob: Job? = null
+    @Volatile private var bleHeartbeat: Job? = null
+    private var bleAttempt = 0
     // ---
 
     /**
@@ -241,7 +247,7 @@ class ConnectionManager(
                 target = Triple(host, port, msg.token)
                 onReady(msg.hostName)
             }
-            is Message.Ready -> { udpSid = msg.udpSid; onReady(msg.hostName) }
+            is Message.Ready -> { udpSid = msg.udpSid; bleId = msg.bleId; onReady(msg.hostName) }
             is Message.Err -> {
                 // badToken: the stored pairing is worthless, drop it. badVersion / protocol: retrying
                 // cannot help, so stop reconnecting but keep the pairing for a later app version.
@@ -314,6 +320,7 @@ class ConnectionManager(
             }
         }
         startUdp()
+        startBle()
     }
 
     /**
@@ -327,6 +334,8 @@ class ConnectionManager(
                 val now = clock()
                 val wasDown = health.state == HealthState.DOWN
                 if (health.onTick(now)) transport()?.sendPing()
+                // onTick only ever moves the state toward DOWN; report that edge so the ladder
+                // demotes without waiting for a pong that won't come.
                 if (!wasDown && health.state == HealthState.DOWN) publish(tier, health, now)
                 delay(500)
             }
@@ -384,11 +393,76 @@ class ConnectionManager(
         }
     }
 
+    /**
+     * Runs on [conn]: tears down any BLE link and, if the setting is on and the Mac advertised a
+     * bleId, connects. Unlike UDP there is no probe: the link either comes up (onReady → first
+     * ping → pong → Healthy) or is lost, in which case we retry with backoff while enabled.
+     */
+    private fun startBle() {
+        bleHeartbeat?.cancel(); bleJob?.cancel()
+        // Close before forget(): the channel's own teardown handles the GATT disconnect, so
+        // onActiveChanged(false) being skipped here (ble is already null by the time setTier
+        // below could fire it) doesn't matter — close() drops the connection outright.
+        ble?.close(); ble = null
+        bleHealth.reset()
+        setTier(ladder.forget(Tier.BLE))
+        val id = bleId ?: return
+        val sid = udpSid ?: return
+        val factory = bleFactory ?: return
+        if (!bleEnabled) return
+        bleJob = scope.launch(conn) {
+            val holder = arrayOfNulls<BleChannel>(1)
+            val channel = factory(
+                id, sid,
+                /* onReady */ {
+                    scope.launch(conn) {
+                        val me = holder[0] ?: return@launch
+                        if (ble != null || shuttingDown || !bleEnabled || _state.value !is ConnectionState.Connected) { me.close(); return@launch }
+                        ble = me
+                        bleAttempt = 0
+                        bleHeartbeat = startHeartbeat(Tier.BLE, bleHealth) { ble }
+                        me.sendPing()          // first probe now rather than in 500 ms
+                    }
+                },
+                /* onPong */ {
+                    scope.launch(conn) {
+                        val me = holder[0]
+                        if (me != null && ble === me) {
+                            val now = clock()
+                            bleHealth.onPong(now)
+                            publish(Tier.BLE, bleHealth, now)
+                        }
+                    }
+                },
+                /* onLost */ {
+                    scope.launch(conn) {
+                        val me = holder[0] ?: return@launch
+                        if (ble === me) { ble = null; bleHeartbeat?.cancel() }
+                        bleHealth.reset()
+                        setTier(ladder.forget(Tier.BLE))
+                        if (bleEnabled && !shuttingDown && _state.value is ConnectionState.Connected && holder[0] === me) {
+                            val delayMs = (1000L shl bleAttempt.coerceAtMost(3)).coerceAtMost(10_000L)   // 1s,2s,4s,8s,10s…
+                            bleAttempt++
+                            delay(delayMs)
+                            if (bleEnabled && ble == null && _state.value is ConnectionState.Connected) startBle()
+                        }
+                    }
+                },
+            ) ?: return@launch
+            holder[0] = channel
+            channel.start()
+        }
+    }
+
     /** Runs on [conn]; only ever reached for the socket that is still current. */
     private fun closed(reason: String?) {
         flushJob?.cancel(); pingJob?.cancel(); udpJob?.cancel(); udpHeartbeat?.cancel()
         socket = null
         udp?.close(); udp = null; udpSid = null; udpHealth.reset(); ladder.reset(); setTier(Tier.WS)
+        bleHeartbeat?.cancel(); bleJob?.cancel()
+        // See startBle(): close() disconnects the GATT itself, so the onActiveChanged(false) that
+        // setTier() would otherwise skip (ble is nulled first) is moot here too.
+        ble?.close(); ble = null; bleId = null; bleHealth.reset()
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
         if (!userDisconnected && target?.third != null) scheduleReconnect()
     }
@@ -402,6 +476,23 @@ class ConnectionManager(
                 udpHealth.reset(); setTier(ladder.forget(Tier.UDP))
             } else if (_state.value is ConnectionState.Connected && udp == null) {
                 startUdp()
+            }
+        }
+    }
+
+    /** Toggles the BLE tier at runtime; hops onto [conn]. */
+    fun setBleEnabled(enabled: Boolean) {
+        scope.launch(conn) {
+            bleEnabled = enabled
+            bleAttempt = 0
+            if (!enabled) {
+                bleHeartbeat?.cancel(); bleJob?.cancel()
+                // See startBle(): close() disconnects the GATT itself, so skipping
+                // onActiveChanged(false) here (ble is nulled first) is moot.
+                ble?.close(); ble = null
+                bleHealth.reset(); setTier(ladder.forget(Tier.BLE))
+            } else if (_state.value is ConnectionState.Connected && ble == null) {
+                startBle()
             }
         }
     }
@@ -469,11 +560,14 @@ class ConnectionManager(
         // viewModelScope in onCleared()), so that launch would never execute and the UDP socket's
         // receive-loop thread would leak for the process lifetime. Safe because `shutdown()` is
         // the terminal call on this instance and `DatagramSocket.close()` is thread-safe.
-        // `shuttingDown` is set first (and `udp`/`udpJob`/`udpHeartbeat` are `@Volatile`) so an
-        // in-flight `startUdp()` adoption on [conn] — which races this off-thread teardown —
+        // `shuttingDown` is set first (and `udp`/`udpJob`/`udpHeartbeat`, plus their BLE
+        // counterparts `ble`/`bleJob`/`bleHeartbeat`, are `@Volatile`) so an in-flight
+        // `startUdp()`/`startBle()` adoption on [conn] — which races this off-thread teardown —
         // reliably observes it and refuses to adopt a channel after we've started closing.
         shuttingDown = true
         udpHeartbeat?.cancel(); udpJob?.cancel(); udp?.close(); udp = null
+        // See startBle(): close() disconnects the GATT itself, independent of onActiveChanged.
+        bleHeartbeat?.cancel(); bleJob?.cancel(); ble?.close(); ble = null
         disconnect()
         if (ownsDispatcher) (conn as? ExecutorCoroutineDispatcher)?.close()
     }

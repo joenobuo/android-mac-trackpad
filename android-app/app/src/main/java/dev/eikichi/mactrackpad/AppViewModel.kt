@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.eikichi.mactrackpad.gesture.VolumeAction
 import dev.eikichi.mactrackpad.gesture.VolumeButtonMapper
+import dev.eikichi.mactrackpad.net.BleChannel
 import dev.eikichi.mactrackpad.net.ConnectionManager
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.net.HostResolver
@@ -41,6 +42,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val connection = ConnectionManager(
         viewModelScope, repo, "${Build.MANUFACTURER} ${Build.MODEL}",
         resolveHost = { name -> HostResolver(app).resolve(name, 3_000) },
+        // Permission guard (BlePermissions) is added in Task 7; until then this factory always
+        // attempts the connection, but bleEnabled defaults to false so it is never invoked.
+        bleFactory = { bleId, sid, onReady, onPong, onLost ->
+            BleChannel(getApplication(), bleId, sid, onReady, onPong, onLost)
+        },
     )
     val pairing = repo.pairing.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
