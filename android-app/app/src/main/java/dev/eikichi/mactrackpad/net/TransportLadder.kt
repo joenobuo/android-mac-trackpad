@@ -12,6 +12,8 @@ enum class Tier(val label: String) { UDP("UDP"), BLE("BT"), WS("WS") }
  * row and wait [holdDownMs] after the demotion before it is trusted again, so a flapping link
  * cannot bounce the cursor between paths. Pure: callers pass the clock in and confine access to
  * one thread.
+ *
+ * [forget] is for tier teardown; [reset] is for session end.
  */
 class TransportLadder(
     private val promoteAfter: Int = 5,
@@ -57,6 +59,18 @@ class TransportLadder(
     private fun bestHealthyBelow(tier: Tier): Tier =
         Tier.entries.firstOrNull { it.ordinal > tier.ordinal && it != Tier.WS && known[it] == HealthState.HEALTHY }
             ?: Tier.WS
+
+    /**
+     * A tier has been torn down (channel closed, setting turned off, session ended for that
+     * tier only). Its health history is gone with it, so it neither stays active nor counts as
+     * a fallback target, and when it comes back it is adopted like a brand-new tier.
+     */
+    fun forget(tier: Tier): Tier {
+        if (tier == Tier.WS) return active
+        known.remove(tier); healthyStreak.remove(tier); demotedAt.remove(tier)
+        if (tier == active) active = bestHealthyBelow(tier)
+        return active
+    }
 
     fun reset() { active = Tier.WS; known.clear(); healthyStreak.clear(); demotedAt.clear() }
 }
