@@ -128,7 +128,10 @@ class ConnectionManager(
     private var udpSid: String? = null
     @Volatile private var udpJob: Job? = null
     private val udpHealth = TransportHealth()
+    private val bleHealth = TransportHealth()
     private val ladder = TransportLadder()
+    /** BLE tier channel; null until a BleChannel is adopted (Task 6). */
+    @Volatile private var ble: MoveTransport? = null
     @Volatile private var udpHeartbeat: Job? = null
     // ---
 
@@ -151,14 +154,28 @@ class ConnectionManager(
      * The single place that maps the ladder's verdict onto a live channel; read it fresh before
      * every send so a tier torn down a moment ago is never written to.
      */
-    private fun activeTransport(): MoveTransport? = when (ladder.active) {
-        Tier.UDP -> udp
-        Tier.BLE, Tier.WS -> null
-    }
+    private fun activeTransport(): MoveTransport? = transportFor(ladder.active)
 
     /** Runs on [conn]: feeds one tier's health into the ladder and publishes the verdict. */
-    private fun publish(tier: Tier, health: TransportHealth, nowMs: Long) {
-        _activeTier.value = ladder.report(tier, health.state, nowMs)
+    private fun publish(tier: Tier, health: TransportHealth, nowMs: Long) =
+        setTier(ladder.report(tier, health.state, nowMs))
+
+    /**
+     * Runs on [conn]: makes [tier] the published active tier. Tiers that gain or lose the
+     * traffic are told, so BLE can raise/lower its connection interval.
+     */
+    private fun setTier(tier: Tier) {
+        val before = _activeTier.value
+        if (before == tier) return
+        transportFor(before)?.onActiveChanged(false)
+        _activeTier.value = tier
+        transportFor(tier)?.onActiveChanged(true)
+    }
+
+    private fun transportFor(tier: Tier): MoveTransport? = when (tier) {
+        Tier.UDP -> udp
+        Tier.BLE -> ble
+        Tier.WS -> null
     }
 
     fun connect(host: String, port: Int, token: String?) {
@@ -299,14 +316,29 @@ class ConnectionManager(
         startUdp()
     }
 
+    /**
+     * Runs on [conn]. Drives one tier's [TransportHealth]: pings on its schedule and reports the
+     * not-DOWN→DOWN edge to the ladder (pongs are reported where they arrive). [transport] is
+     * re-read every tick so a torn-down channel is never pinged.
+     */
+    private fun startHeartbeat(tier: Tier, health: TransportHealth, transport: () -> MoveTransport?): Job =
+        scope.launch(conn) {
+            while (isActive && !shuttingDown) {
+                val now = clock()
+                val wasDown = health.state == HealthState.DOWN
+                if (health.onTick(now)) transport()?.sendPing()
+                if (!wasDown && health.state == HealthState.DOWN) publish(tier, health, now)
+                delay(500)
+            }
+        }
+
     /** Runs on [conn]: tears down any existing UDP channel/heartbeat and, if enabled, starts fresh. */
     private fun startUdp() {
         udpHeartbeat?.cancel()
         udpJob?.cancel()
         udp?.close(); udp = null
         udpHealth.reset()
-        ladder.reset()
-        _activeTier.value = Tier.WS
+        setTier(ladder.forget(Tier.UDP))
         val sid = udpSid
         val (host, port, _) = target ?: return
         if (udpEnabled && sid != null) {
@@ -343,17 +375,7 @@ class ConnectionManager(
                     ) {
                         udp = channel
                         ch = null            // adopted: don't close in finally
-                        udpHeartbeat = scope.launch(conn) {
-                            while (isActive && !shuttingDown) {
-                                val now = clock()
-                                val wasDown = udpHealth.state == HealthState.DOWN
-                                if (udpHealth.onTick(now)) udp?.sendPing()
-                                // onTick only ever moves the state toward DOWN; report that edge
-                                // so the ladder demotes without waiting for a pong that won't come.
-                                if (!wasDown && udpHealth.state == HealthState.DOWN) publish(Tier.UDP, udpHealth, now)
-                                delay(500)
-                            }
-                        }
+                        udpHeartbeat = startHeartbeat(Tier.UDP, udpHealth) { udp }
                     }
                 } finally {
                     ch?.close()              // not adopted (state changed, or cancelled at any point)
@@ -366,7 +388,7 @@ class ConnectionManager(
     private fun closed(reason: String?) {
         flushJob?.cancel(); pingJob?.cancel(); udpJob?.cancel(); udpHeartbeat?.cancel()
         socket = null
-        udp?.close(); udp = null; udpSid = null; udpHealth.reset(); ladder.reset(); _activeTier.value = Tier.WS
+        udp?.close(); udp = null; udpSid = null; udpHealth.reset(); ladder.reset(); setTier(Tier.WS)
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
         if (!userDisconnected && target?.third != null) scheduleReconnect()
     }
@@ -377,7 +399,7 @@ class ConnectionManager(
             udpEnabled = enabled
             if (!enabled) {
                 udpHeartbeat?.cancel(); udpJob?.cancel(); udp?.close(); udp = null
-                udpHealth.reset(); ladder.reset(); _activeTier.value = Tier.WS
+                udpHealth.reset(); setTier(ladder.forget(Tier.UDP))
             } else if (_state.value is ConnectionState.Connected && udp == null) {
                 startUdp()
             }
@@ -410,7 +432,7 @@ class ConnectionManager(
     fun kick() {
         scope.launch(conn) {
             if (userDisconnected || target?.third == null) return@launch
-            if (_state.value is ConnectionState.Connected) { udp?.sendPing(); return@launch }
+            if (_state.value is ConnectionState.Connected) { udp?.sendPing(); ble?.sendPing(); return@launch }
             reconnectJob?.cancel()
             policy.resetBackoff()
             open()
