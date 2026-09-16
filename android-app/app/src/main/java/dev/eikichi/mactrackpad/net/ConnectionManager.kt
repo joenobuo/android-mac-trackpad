@@ -336,7 +336,14 @@ class ConnectionManager(
                 if (health.onTick(now)) transport()?.sendPing()
                 // onTick only ever moves the state toward DOWN; report that edge so the ladder
                 // demotes without waiting for a pong that won't come.
-                if (!wasDown && health.state == HealthState.DOWN) publish(tier, health, now)
+                if (!wasDown && health.state == HealthState.DOWN) {
+                    publish(tier, health, now)
+                    // A BLE link that stops answering — a wedged GATT write, a peer that went
+                    // silent without the stack noticing — never delivers onLost, so this Down
+                    // edge is the only restart trigger there is. startBle() tears the channel
+                    // down and reconnects with backoff.
+                    if (tier == Tier.BLE) startBle()
+                }
                 delay(500)
             }
         }
@@ -455,7 +462,10 @@ class ConnectionManager(
                         }
                     }
                 },
-            ) ?: return@launch
+            ) ?: run {
+                Log.i(TAG, "BLE tier unavailable (permission or adapter)")
+                return@launch
+            }
             holder[0] = channel
             channel.start()
         }
