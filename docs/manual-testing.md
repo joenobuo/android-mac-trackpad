@@ -2,7 +2,7 @@
 
 各フェーズ完了時に実機で確認する。Mac 側: `cd mac-companion && scripts/bundle-app.sh && open build/MacTrackpadCompanion.app`。Android 側: `cd android-app && ./gradlew :app:installDebug`。
 
-（Transport Ladder 2 以降: 「· UDP」「⚡」はヘッダー右端のラベル `UDP`（色付き）に、消灯は `WS`（灰色）に読み替える）
+（Transport Ladder 2 以降: ヘッダー右端のアイコンが経路を表す。⚡ 色付き = UDP、⚡ 薄い灰色 = WebSocket。以下の「· UDP」「⚡」は「⚡ 色付き」、消灯は「⚡ 薄い灰色」に読み替える。uiautomator では `content-desc="transport UDP"` / `"transport WS"`）
 
 ## Phase 1: 疎通
 
@@ -152,8 +152,8 @@ Mac 側の準備: 再ビルド後は `tccutil reset Accessibility dev.eikichi.ma
 
 挙動はブランチ 1 と同じであること（リグレッション確認）。
 
-- [ ] 接続直後 1 秒以内にヘッダーのラベルが `UDP` になる（降格を経験していない段は即昇格）
-- [ ] 設定で UDP を OFF → `WS`、ON → `UDP`
-- [ ] Android を機内モードに 10 秒 → WebSocket ごと切れて「未接続 · 再接続中」になり、解除後に再接続して `UDP` が即（1 秒以内）付く（再接続でラダーがリセットされる）。UDP だけを止めた場合（Mac 側で 47800/udp をファイアウォールで塞ぐ等）は `WS` に落ち、UDP の pong が 5 回連続で返り、降格から 10 秒以上経つと `UDP` に戻る
-- [ ] `WS` の間もカーソルとスクロールが動く
+- [ ] 接続直後 1 秒以内にヘッダーのラベルが「⚡（色付き）」になる（降格を経験していない段は即昇格）
+- [ ] 設定で UDP を OFF → 「⚡（薄い灰色）」、ON → 「⚡（色付き）」
+- [ ] Android を機内モードに 10 秒 → WebSocket ごと切れて「未接続 · 再接続中」になり、解除後に再接続して「⚡（色付き）」が即（1 秒以内）付く（再接続でラダーがリセットされる）。UDP だけを止めた場合（Mac 側で 47800/udp をファイアウォールで塞ぐ等）は「⚡（薄い灰色）」に落ち、UDP の pong が 5 回連続で返り、降格から 10 秒以上経つと「⚡（色付き）」に戻る
+- [ ] 「⚡（薄い灰色）」の間もカーソルとスクロールが動く
 - [ ] 再接続直後にカーソルが一瞬飛ばない（切断前に溜まった移動が捨てられている）
