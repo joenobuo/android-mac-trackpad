@@ -42,8 +42,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val connection = ConnectionManager(
         viewModelScope, repo, "${Build.MANUFACTURER} ${Build.MODEL}",
         resolveHost = { name -> HostResolver(app).resolve(name, 3_000) },
-        // Permission guard (BlePermissions) is added in Task 7; until then this factory always
-        // attempts the connection, but bleEnabled defaults to false so it is never invoked.
+        // Task 7 wraps this with the BlePermissions guard and wires the settings subscription
+        // (setBleEnabled) that actually turns the BLE tier on.
         bleFactory = { bleId, sid, onReady, onPong, onLost ->
             BleChannel(getApplication(), bleId, sid, onReady, onPong, onLost)
         },

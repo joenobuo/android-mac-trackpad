@@ -417,7 +417,10 @@ class ConnectionManager(
                 /* onReady */ {
                     scope.launch(conn) {
                         val me = holder[0] ?: return@launch
-                        if (ble != null || shuttingDown || !bleEnabled || _state.value !is ConnectionState.Connected) { me.close(); return@launch }
+                        // udpSid != sid: this channel belongs to a session that has since been
+                        // replaced (or dropped) — its datagrams would carry a dead sid the Mac
+                        // would drop, so refuse adoption rather than go quietly dark.
+                        if (ble != null || shuttingDown || !bleEnabled || udpSid != sid || _state.value !is ConnectionState.Connected) { me.close(); return@launch }
                         ble = me
                         bleAttempt = 0
                         bleHeartbeat = startHeartbeat(Tier.BLE, bleHealth) { ble }
@@ -437,14 +440,18 @@ class ConnectionManager(
                 /* onLost */ {
                     scope.launch(conn) {
                         val me = holder[0] ?: return@launch
+                        // Stale session: this channel's sid is no longer the live one (a newer
+                        // startBle() has already run for the current session, or the session was
+                        // torn down). Its own bleHealth/ladder state is not ours to touch or retry.
+                        if (udpSid != sid) { me.close(); return@launch }
                         if (ble === me) { ble = null; bleHeartbeat?.cancel() }
                         bleHealth.reset()
                         setTier(ladder.forget(Tier.BLE))
-                        if (bleEnabled && !shuttingDown && _state.value is ConnectionState.Connected && holder[0] === me) {
-                            val delayMs = (1000L shl bleAttempt.coerceAtMost(3)).coerceAtMost(10_000L)   // 1s,2s,4s,8s,10s…
-                            bleAttempt++
+                        if (bleEnabled && !shuttingDown && _state.value is ConnectionState.Connected && udpSid == sid) {
+                            val delayMs = (1000L shl bleAttempt).coerceAtMost(10_000L)   // 1s,2s,4s,8s,10s,10s…
+                            bleAttempt = (bleAttempt + 1).coerceAtMost(10)
                             delay(delayMs)
-                            if (bleEnabled && ble == null && _state.value is ConnectionState.Connected) startBle()
+                            if (bleEnabled && !shuttingDown && ble == null && _state.value is ConnectionState.Connected) startBle()
                         }
                     }
                 },
@@ -458,11 +465,13 @@ class ConnectionManager(
     private fun closed(reason: String?) {
         flushJob?.cancel(); pingJob?.cancel(); udpJob?.cancel(); udpHeartbeat?.cancel()
         socket = null
-        udp?.close(); udp = null; udpSid = null; udpHealth.reset(); ladder.reset(); setTier(Tier.WS)
+        udp?.close(); udp = null; udpSid = null; udpHealth.reset()
         bleHeartbeat?.cancel(); bleJob?.cancel()
-        // See startBle(): close() disconnects the GATT itself, so the onActiveChanged(false) that
-        // setTier() would otherwise skip (ble is nulled first) is moot here too.
-        ble?.close(); ble = null; bleId = null; bleHealth.reset()
+        // ble is nulled here, before ladder.reset()/setTier() below, so the onActiveChanged(false)
+        // that setTier() would otherwise fire on it never runs — moot anyway, since close() drops
+        // the GATT link itself regardless of connection-priority state.
+        ble?.close(); ble = null; bleId = null; bleHealth.reset(); bleAttempt = 0
+        ladder.reset(); setTier(Tier.WS)
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
         if (!userDisconnected && target?.third != null) scheduleReconnect()
     }
