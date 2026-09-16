@@ -49,6 +49,7 @@ Wi-Fi の電波が弱い環境でカーソル移動とスクロールが止ま�
 - `net/TransportLadder`: `mv` / `scr` の送り先を決める。優先順は `Udp > Ble > WebSocket`。
 - 各段は共通インターフェース `MoveTransport` を実装する。
   - `sendMv(dx, dy)` / `sendScr(dx, dy)` / `sendPing()` / `close()`
+  - `onActiveChanged(active)` — 段が現役になった/外れたときに呼ばれる。BLE は接続優先度の切替に使う
   - 健康状態は段ごとの `TransportHealth`(`Healthy / Degraded / Down`)が持ち、`TransportLadder.report(tier, state, now)` で報告する
   - `start()` / `stop()` は 2 つ目の実装(BLE、ブランチ 3)と一緒に足す
 - 既存の `UdpHealth` は段ごとに共通化した `TransportHealth`(ハートビート状態機械)として再利用し、UDP 段と BLE 段の両方で使う。
@@ -96,12 +97,12 @@ Wi-Fi の電波が弱い環境でカーソル移動とスクロールが止ま�
 
 - BLE のボンディング(OS のペアリング画面)は使わない。
 - データグラムに `udpSid` が含まれ、かつ現在のセッションの sid と一致しなければ Mac は捨てる(UDP と同じ)。
-- sid は WebSocket 認証済みセッションでのみ配布される。BLE は LAN より届く範囲が広いため、sid は 64 bit 以上の乱数であること。実装時に現状の長さを確認し、短ければ伸ばす。
+- sid は WebSocket 認証済みセッションでのみ配布される。BLE は LAN より届く範囲が広いため、sid は `UUID` 由来の 128 bit(hex 32 桁)。確認済み(ブランチ 3)。
 
 ### 5.4 接続パラメータ
 
 - 接続後に MTU 247 を要求する。
-- 待機中は `CONNECTION_PRIORITY_LOW_POWER`。BLE が現役段になった瞬間に `CONNECTION_PRIORITY_HIGH`、現役でなくなったら `LOW_POWER` に戻す。
+- 待機中は `CONNECTION_PRIORITY_LOW_POWER`。BLE が現役段になった瞬間に `CONNECTION_PRIORITY_HIGH`、現役でなくなったら `LOW_POWER` に戻す（`MoveTransport.onActiveChanged` 経由）。
 
 ### 5.5 ライフサイクル(Android `net/BleChannel`)
 

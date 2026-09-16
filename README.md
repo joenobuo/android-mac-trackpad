@@ -58,6 +58,14 @@ LAN 内利用のみを想定。TLS は使わない。初回接続は Mac 画面�
 - カーソル移動は Mac が 47800/udp でも待ち受け、接続時に UDP の疎通確認（ping/pong）が通れば UDP で送る。通らない環境（USB + adb reverse など）では自動で WebSocket に戻る。設定でオフにもできる。UDP は 2 秒ごとのハートビートで監視し、途切れたら自動で WebSocket に戻り、安定して復活したら（10〜15 秒後）UDP に戻る。ヘッダーのピルには今カーソルを運んでいる経路がアイコンで出る: ⚡（色付き）= UDP の高速経路、Bluetooth マーク = Bluetooth 経路（将来）、⚡（薄い灰色）= 通常の WebSocket 接続で運んでいる
 - WebSocket に落ちている間は、送信キューが詰まっていれば `mv` / `scr` を溜めて合算し、空いた時点で 1 件だけ送る（16 ms 周期）。電波が悪いときにカーソルが「過去の動きを再生」しないための処置。Mac・Android の両側で Nagle を無効化している。Android 側は送信バッファも 4 KB に絞り、回線が詰まったことを数フレームで検知できるようにしている
 
+## Bluetooth 経路（Wi-Fi が弱いときの予備）
+
+- 設定の「Bluetooth を使う」を ON にすると、Mac と Bluetooth LE で直接つながり、Wi-Fi の UDP が使えない間はカーソル移動とスクロールを Bluetooth で運ぶ（ヘッダーに Bluetooth マーク）。キー入力やジェスチャは Wi-Fi のまま
+- 初回 ON 時に Android の Bluetooth 権限を求める。Mac 側は初回起動時に Bluetooth の使用許可ダイアログが出る（システム設定 → プライバシーとセキュリティ → Bluetooth で後から ON にできる）
+- Mac は起動中ずっと `MT-xxxxxxxx` という名前でアドバタイズする。ペアリング（ボンディング）はしない。認証は Wi-Fi 側で配られる sid で行う
+- 待機中の電池消費はほぼ無い。Bluetooth で運んでいる間も画面の消費に比べて数 % 程度
+- 順序: UDP → Bluetooth → WebSocket。上位が安定して復活したら（10〜15 秒後）上位に戻る
+
 ## Wake-on-LAN の前提
 - システム設定 → エネルギー → 「ネットワークアクセスによるスリープ解除」を ON
 - Mac Studio は有線 Ethernet を推奨（Wi-Fi 経由の WoL は Apple Silicon で不安定とされる）。ただし Wi-Fi のみの環境でも動作確認済み（2026-09-12、Mac Studio + 5GHz Wi-Fi: マジックパケットで DarkWake → 認証プローブ → wakeDisplay で FullWake、タップから約 4 秒）。スリープ突入自体に 1 分程度かかることがある
