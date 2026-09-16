@@ -16,6 +16,8 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelUuid
 import android.util.Log
 
@@ -26,11 +28,17 @@ import android.util.Log
  * so outgoing traffic is held in [OutgoingSlots] (summed mv, summed scr, ping flag) that drain on
  * each write completion — a stalled link therefore never queues stale motion.
  *
- * Callbacks ([onReady], [onPong], [onLost]) fire on Binder threads; the owner hops to its own
- * dispatcher. All mutable state here is guarded by [lock]. [onLost] is meant to fire at most once,
- * but the `closed` gate is only checked before teardown starts: a Binder thread already past that
- * check when [close] runs can still deliver [onLost] after [close] has returned. The owner must
- * treat such a late [onLost] as a no-op.
+ * Threading: callbacks ([onReady], [onPong], [onLost]) fire on Binder threads; the owner hops to
+ * its own dispatcher. All mutable state here is guarded by [lock], and no call into the Bluetooth
+ * stack is ever made while holding it. The channel owns one [HandlerThread]: the scan timeout, the
+ * GATT teardown and the connection-priority changes all run there, so neither [close] nor
+ * [onActiveChanged] blocks the caller's thread (the owner's single `conn` dispatcher) on a stack
+ * call that can take tens of milliseconds. [close] therefore returns before the link is actually
+ * down, which is fine — the `closed` flag has already silenced everything.
+ *
+ * [onLost] is meant to fire at most once, but the `closed` gate is only checked before teardown
+ * starts: a Binder thread already past that check when [close] runs can still deliver [onLost]
+ * after [close] has returned. The owner must treat such a late [onLost] as a no-op.
  *
  * Permissions (BLUETOOTH_SCAN / BLUETOOTH_CONNECT on API 31+, ACCESS_FINE_LOCATION below) must be
  * granted before construction; the owner checks. The lint suppression below reflects that.
@@ -60,7 +68,14 @@ class BleChannel(
     private var ready = false
     private var closed = false
     private val slots = OutgoingSlots()
-    private val timeoutHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    /** Our own looper for stack calls that must not run on the owner's dispatcher (see class doc). */
+    private val thread = HandlerThread("mactrackpad-ble")
+    private val handler: Handler
+
+    init {
+        thread.start()
+        handler = Handler(thread.looper)
+    }
 
     /** Scans for the Mac and connects. Calls [onReady] once notifications are enabled, or [onLost]. */
     override fun start() {
@@ -76,7 +91,7 @@ class BleChannel(
             .build()
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         s.startScan(listOf(filter), settings, scanCallback)
-        timeoutHandler.postDelayed({
+        handler.postDelayed({
             val fire = synchronized(lock) { gatt == null && !closed }
             if (fire) lost("scan timeout") // teardown() stops the scan
         }, SCAN_TIMEOUT_MS)
@@ -174,10 +189,14 @@ class BleChannel(
 
     override fun onActiveChanged(active: Boolean) {
         val g = synchronized(lock) { gatt } ?: return
-        runCatching {
-            g.requestConnectionPriority(
-                if (active) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
-            )
+        // requestConnectionPriority is a blocking stack call and this runs on the owner's single
+        // dispatcher thread, which also drives the cursor flush loop.
+        handler.post {
+            runCatching {
+                g.requestConnectionPriority(
+                    if (active) BluetoothGatt.CONNECTION_PRIORITY_HIGH else BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
+                )
+            }
         }
     }
 
@@ -218,7 +237,11 @@ class BleChannel(
             true
         }
         Log.w(TAG, "lost: $reason")
-        teardown()
+        handler.post { teardown() }
+        // The owner drops a lost channel without closing it (it is already dead), so quit here
+        // too or the thread would outlive the link. quitSafely still runs the teardown queued
+        // above; posts after it are no-ops, which is what a dead channel wants anyway.
+        thread.quitSafely()
         if (notify) onLost()
     }
 
@@ -230,7 +253,13 @@ class BleChannel(
     }
 
     override fun close() {
-        synchronized(lock) { if (closed) return; closed = true }
-        teardown()
+        synchronized(lock) { closed = true }
+        // Drop the scan timeout (and any teardown lost() already queued), then run exactly one
+        // teardown on our own thread and let the looper end once it has. teardown() is idempotent,
+        // so a second close() — or one racing lost() — costs nothing. Returns immediately: the
+        // caller's dispatcher must not block on disconnect()/close() of the GATT.
+        handler.removeCallbacksAndMessages(null)
+        handler.post { teardown() }
+        thread.quitSafely()
     }
 }
