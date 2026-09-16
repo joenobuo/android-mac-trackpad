@@ -11,7 +11,7 @@ A = Android, M = Mac。
 | M→A | pairPin | — | Mac 画面に PIN 表示中 |
 | A→M | pair | pin:string | 6 桁 PIN |
 | M→A | paired | token:string, macAddr:string, hostName:string | 永続化する |
-| M→A | ready | hostName:string, udpSid?:string | 認証済み。udpSid があれば UDP チャネルが使える |
+| M→A | ready | hostName:string, udpSid?:string, bleId?:string | 認証済み。udpSid があれば UDP チャネル、bleId があれば BLE チャネルが使える |
 | M→A | err | code:string, msg:string | badVersion / badToken / badPin / pinExpired / busy / protocol |
 | A→M | mv | dx:number, dy:number | 相対移動 (dp) |
 | A→M | btn | b:"l"\|"r", s:"d"\|"u" | 押下/解放 |
@@ -42,3 +42,18 @@ Mac は 47800/udp でも待ち受ける。`ready.udpSid` を受け取った Andr
 - UDP は到達保証が無いので Android は `mv` と `scr` を UDP で送る。以後 2 秒ごとに `ping` を送り、3 回連続で `pong` が無ければ WebSocket に戻し、5 秒ごとの `ping` で復活を検知する
 - `udpSid` はセッション close で無効になる。再接続すると新しい `udpSid` が配られる
 - `scr` over UDP は本バージョン以降の Mac が前提。古い Mac は `ping` に応答しつつ `scr` を破棄するため、片側だけ更新するとスクロールだけが無反応になる。両側を同時に更新すること
+
+## BLE チャネル（省略可、v1 互換拡張）
+
+Mac は起動中、BLE ペリフェラルとして次のサービスを常時アドバタイズする。ローカル名は `MT-<bleId>`（`bleId` は起動ごとのランダム 8 桁 hex で、`ready.bleId` と同じ値）。
+
+| UUID | 役割 |
+|---|---|
+| `7a4d0001-5f2e-4b0a-9c0d-3f1e2d3c4b5a` | サービス |
+| `7a4d0002-5f2e-4b0a-9c0d-3f1e2d3c4b5a` | inbox: Write Without Response。Android → Mac。中身は UDP チャネルと同じデータグラム（`sid` 付き `ping` / `mv` / `scr` の JSON、1 書き込み = 1 データグラム） |
+| `7a4d0003-5f2e-4b0a-9c0d-3f1e2d3c4b5a` | outbox: Notify。Mac → Android。`ping` への応答 `{"t":"pong"}` のみ |
+
+- Android は WebSocket 認証で `ready.bleId` を受け取ってから、サービス UUID とローカル名の両方が一致する端末だけをスキャンして繋ぐ。ボンディングはしない
+- 認証は UDP と同じ `sid`。`sid` が無効なデータグラムは黙って破棄する
+- Android は接続後に MTU 247 を要求する。データグラムは 100 バイト未満なので分割しない
+- ハートビートは UDP と同じ（2 秒ごとの `ping`、3 回無応答で Down）。段の切替は `docs/superpowers/specs/2026-09-15-transport-ladder-design.md` §4 のラダーに従う

@@ -4,7 +4,7 @@ import XCTest
 final class MessageTests: XCTestCase {
     func testDecodesEveryFixtureAndRoundTrips() throws {
         let names = try Fixtures.allNames()
-        XCTAssertEqual(names.count, 20)
+        XCTAssertEqual(names.count, 21)
         for name in names {
             let data = try Fixtures.load(name)
             let msg = try Message.decode(data)
@@ -37,11 +37,18 @@ final class MessageTests: XCTestCase {
 
     func testReadyCarriesOptionalUdpSid() throws {
         XCTAssertEqual(try Message.decode(try Fixtures.load("ready")),
-                       .ready(hostName: "Mac Studio", udpSid: "0123456789abcdef0123456789abcdef"))
+                       .ready(hostName: "Mac Studio", udpSid: "0123456789abcdef0123456789abcdef", bleId: nil))
         let bare = try Message.decode(Data(#"{"t":"ready","hostName":"X"}"#.utf8))
-        XCTAssertEqual(bare, .ready(hostName: "X", udpSid: nil))
+        XCTAssertEqual(bare, .ready(hostName: "X", udpSid: nil, bleId: nil))
         let obj = try JSONSerialization.jsonObject(with: try bare.encode()) as? [String: Any]
         XCTAssertNil(obj?["udpSid"])
+        XCTAssertEqual(try Message.decode(try Fixtures.load("ready_ble")),
+                       .ready(hostName: "Mac Studio", udpSid: "0123456789abcdef0123456789abcdef", bleId: "a1b2c3d4"))
+        let withBle = try Message.decode(Data(#"{"t":"ready","hostName":"X","bleId":"deadbeef"}"#.utf8))
+        XCTAssertEqual(withBle, .ready(hostName: "X", udpSid: nil, bleId: "deadbeef"))
+        let round = try JSONSerialization.jsonObject(with: try withBle.encode()) as? [String: Any]
+        XCTAssertEqual(round?["bleId"] as? String, "deadbeef")
+        XCTAssertNil(round?["udpSid"])
     }
 
     func testUdpMvFixtureDecodesIgnoringSid() throws {
