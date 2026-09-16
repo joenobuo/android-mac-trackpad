@@ -100,13 +100,9 @@ class BleChannel(
             }
             s?.stopScan(this)
             val g = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-            synchronized(lock) {
-                if (closed) {
-                    runCatching { g.disconnect(); g.close() }
-                } else {
-                    gatt = g
-                }
-            }
+                ?: run { synchronized(lock) { connecting = false }; lost("connect failed"); return }
+            val stale = synchronized(lock) { if (closed) g else { gatt = g; null } }
+            stale?.let { runCatching { it.disconnect(); it.close() } }
         }
 
         override fun onScanFailed(errorCode: Int) { lost("scan failed $errorCode") }
