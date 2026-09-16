@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardCommandKey
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.eikichi.mactrackpad.net.ConnectionState
+import dev.eikichi.mactrackpad.net.Tier
 import dev.eikichi.mactrackpad.wake.WakeState
 
 /**
@@ -54,7 +56,7 @@ fun TrackpadTopBar(
     state: ConnectionState,
     hostName: String,
     wakeState: WakeState,
-    udpActive: Boolean,
+    activeTier: Tier,
     keyboardOpen: Boolean,
     onWake: () -> Unit,
     onToggleKeyboard: () -> Unit,
@@ -94,11 +96,21 @@ fun TrackpadTopBar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (connected && udpActive) {
+                if (connected) {
                     Spacer(Modifier.width(6.dp))
+                    // Which path carries the cursor right now, as a glyph rather than a
+                    // protocol name: a tinted bolt (UDP) or Bluetooth mark (BT) means the fast
+                    // path is live; a muted bolt means we are riding the ordinary connection.
+                    val (icon, tint) = when (activeTier) {
+                        Tier.UDP -> Icons.Outlined.Bolt to MaterialTheme.colorScheme.primary
+                        Tier.BLE -> Icons.Outlined.Bluetooth to MaterialTheme.colorScheme.primary
+                        Tier.WS -> Icons.Outlined.Bolt to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    }
                     Icon(
-                        Icons.Outlined.Bolt, contentDescription = "UDP",
-                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp),
+                        icon,
+                        contentDescription = "transport ${activeTier.label}",
+                        tint = tint,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }

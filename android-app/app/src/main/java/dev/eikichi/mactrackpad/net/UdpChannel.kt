@@ -4,7 +4,6 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.Closeable
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -22,7 +21,7 @@ class UdpChannel(
     private val sid: String,
     scope: CoroutineScope,
     onPong: () -> Unit,
-) : Closeable {
+) : MoveTransport {
     companion object { private const val TAG = "Udp" }
     private val addr: InetAddress = InetAddress.getByName(host)
     private val socket = DatagramSocket()
@@ -47,21 +46,21 @@ class UdpChannel(
         }
     }
 
-    fun sendPing() {
+    override fun sendPing() {
         runCatching {
             val b = UdpCodec.ping(sid)
             socket.send(DatagramPacket(b, b.size, addr, port))
         }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
     }
 
-    fun sendMv(dx: Float, dy: Float) {
+    override fun sendMv(dx: Float, dy: Float) {
         runCatching {
             val b = UdpCodec.mv(sid, dx, dy)
             socket.send(DatagramPacket(b, b.size, addr, port))
         }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
     }
 
-    fun sendScr(dx: Float, dy: Float) {
+    override fun sendScr(dx: Float, dy: Float) {
         runCatching {
             val b = UdpCodec.scr(sid, dx, dy)
             socket.send(DatagramPacket(b, b.size, addr, port))

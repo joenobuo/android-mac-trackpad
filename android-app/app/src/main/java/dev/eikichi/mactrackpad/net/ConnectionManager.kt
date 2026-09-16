@@ -78,8 +78,9 @@ private class TunedSocketFactory : SocketFactory() {
  * Owns the WebSocket to the Mac. Every piece of mutable state below is confined to [conn], a
  * single-threaded dispatcher: OkHttp callbacks, public entry points and the flush/ping loops all
  * hop onto it before touching anything, so there is exactly one mutation context. The only
- * exception is [coalescer] (and [scrCoalescer]), which are internally `@Synchronized` and fed
- * straight from the UI.
+ * exception is [coalescer], which is internally `@Synchronized` and fed straight from the UI by
+ * [move]; [scrCoalescer] is only ever touched on [conn] (via [send]) and shares the type for
+ * convenience.
  */
 class ConnectionManager(
     private val scope: CoroutineScope,
@@ -126,7 +127,8 @@ class ConnectionManager(
     private var udpEnabled = true
     private var udpSid: String? = null
     @Volatile private var udpJob: Job? = null
-    private val udpHealth = UdpHealth()
+    private val udpHealth = TransportHealth()
+    private val ladder = TransportLadder()
     @Volatile private var udpHeartbeat: Job? = null
     // ---
 
@@ -140,8 +142,24 @@ class ConnectionManager(
     private val coalescer = MoveCoalescer()
     private val scrCoalescer = MoveCoalescer()
 
-    private val _udpActive = MutableStateFlow(false)
-    val udpActive: StateFlow<Boolean> = _udpActive
+    private val _activeTier = MutableStateFlow(Tier.WS)
+    /** Which tier currently carries `mv`/`scr`; drives the header label. */
+    val activeTier: StateFlow<Tier> = _activeTier
+
+    /**
+     * The transport that should carry `mv`/`scr` right now, or null for the WebSocket floor.
+     * The single place that maps the ladder's verdict onto a live channel; read it fresh before
+     * every send so a tier torn down a moment ago is never written to.
+     */
+    private fun activeTransport(): MoveTransport? = when (ladder.active) {
+        Tier.UDP -> udp
+        Tier.BLE, Tier.WS -> null
+    }
+
+    /** Runs on [conn]: feeds one tier's health into the ladder and publishes the verdict. */
+    private fun publish(tier: Tier, health: TransportHealth, nowMs: Long) {
+        _activeTier.value = ladder.report(tier, health.state, nowMs)
+    }
 
     fun connect(host: String, port: Int, token: String?) {
         scope.launch(conn) {
@@ -229,6 +247,11 @@ class ConnectionManager(
     private fun onReady(hostName: String) {
         policy.onSuccess()
         missedPongs = 0
+        // Fresh session: anything left over from before the (re)connect would replay as one
+        // stale jump on the first tick. Drained here, before the state flip below, because
+        // move() only starts feeding the coalescer once state is Connected — draining after the
+        // flip could race a just-arrived real delta and throw it away along with the stale one.
+        coalescer.drain(); scrCoalescer.drain()
         _state.value = ConnectionState.Connected(hostName)
         flushJob?.cancel()
         flushJob = scope.launch(conn) {
@@ -247,16 +270,15 @@ class ConnectionManager(
                 queuedBytes = { socket?.queueSize() ?: 0L },
             ) { dx, dy -> socket?.send(Wire.encode(Message.Scr(dx, dy))) }
             while (isActive) {
-                delay(if (udp != null && _udpActive.value) FLUSH_MS else WS_FLUSH_MS)
-                // Re-read after the delay: UDP may have been torn down while we slept, and the
-                // delta must not be drained into a dead channel. Local val so the null check
-                // smart-casts.
-                val u = udp?.takeIf { _udpActive.value }
-                if (u != null) {
-                    coalescer.drain()?.let { (dx, dy) -> u.sendMv(dx, dy) }
+                delay(if (activeTransport() != null) FLUSH_MS else WS_FLUSH_MS)
+                // Re-read after the delay: the tier may have been torn down while we slept, and
+                // the delta must not be drained into a dead channel.
+                val t = activeTransport()
+                if (t != null) {
+                    coalescer.drain()?.let { (dx, dy) -> t.sendMv(dx, dy) }
                     // A scroll delta may have been parked in scrCoalescer while we were on the
-                    // WebSocket; don't strand it now that UDP is back.
-                    scrCoalescer.drain()?.let { (dx, dy) -> u.sendScr(dx, dy) }
+                    // WebSocket; don't strand it now that a fast tier is back.
+                    scrCoalescer.drain()?.let { (dx, dy) -> t.sendScr(dx, dy) }
                 } else {
                     wsFlusher.flush()
                     wsScrFlusher.flush()
@@ -283,7 +305,8 @@ class ConnectionManager(
         udpJob?.cancel()
         udp?.close(); udp = null
         udpHealth.reset()
-        _udpActive.value = false
+        ladder.reset()
+        _activeTier.value = Tier.WS
         val sid = udpSid
         val (host, port, _) = target ?: return
         if (udpEnabled && sid != null) {
@@ -302,8 +325,9 @@ class ConnectionManager(
                                 scope.launch(conn) {
                                     val me = holder[0]
                                     if (me != null && udp === me) {
-                                        udpHealth.onPong(clock())
-                                        _udpActive.value = udpHealth.active
+                                        val now = clock()
+                                        udpHealth.onPong(now)
+                                        publish(Tier.UDP, udpHealth, now)
                                     }
                                 }
                             }.also { holder[0] = it }
@@ -321,8 +345,12 @@ class ConnectionManager(
                         ch = null            // adopted: don't close in finally
                         udpHeartbeat = scope.launch(conn) {
                             while (isActive && !shuttingDown) {
-                                if (udpHealth.onTick(clock())) udp?.sendPing()
-                                _udpActive.value = udpHealth.active
+                                val now = clock()
+                                val wasDown = udpHealth.state == HealthState.DOWN
+                                if (udpHealth.onTick(now)) udp?.sendPing()
+                                // onTick only ever moves the state toward DOWN; report that edge
+                                // so the ladder demotes without waiting for a pong that won't come.
+                                if (!wasDown && udpHealth.state == HealthState.DOWN) publish(Tier.UDP, udpHealth, now)
                                 delay(500)
                             }
                         }
@@ -338,7 +366,7 @@ class ConnectionManager(
     private fun closed(reason: String?) {
         flushJob?.cancel(); pingJob?.cancel(); udpJob?.cancel(); udpHeartbeat?.cancel()
         socket = null
-        udp?.close(); udp = null; udpSid = null; udpHealth.reset(); _udpActive.value = false
+        udp?.close(); udp = null; udpSid = null; udpHealth.reset(); ladder.reset(); _activeTier.value = Tier.WS
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
         if (!userDisconnected && target?.third != null) scheduleReconnect()
     }
@@ -349,7 +377,7 @@ class ConnectionManager(
             udpEnabled = enabled
             if (!enabled) {
                 udpHeartbeat?.cancel(); udpJob?.cancel(); udp?.close(); udp = null
-                udpHealth.reset(); _udpActive.value = false
+                udpHealth.reset(); ladder.reset(); _activeTier.value = Tier.WS
             } else if (_state.value is ConnectionState.Connected && udp == null) {
                 startUdp()
             }
@@ -404,8 +432,8 @@ class ConnectionManager(
         if (_state.value !is ConnectionState.Connected) return
         scope.launch(conn) {
             if (m is Message.Scr) {
-                val u = udp
-                if (u != null && _udpActive.value) u.sendScr(m.dx, m.dy) else scrCoalescer.add(m.dx, m.dy)
+                val t = activeTransport()
+                if (t != null) t.sendScr(m.dx, m.dy) else scrCoalescer.add(m.dx, m.dy)
             } else {
                 socket?.send(Wire.encode(m))
             }

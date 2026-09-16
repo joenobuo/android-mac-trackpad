@@ -17,6 +17,7 @@ import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.net.Discovery
 import dev.eikichi.mactrackpad.net.Pairing
 import dev.eikichi.mactrackpad.net.PairingRepository
+import dev.eikichi.mactrackpad.net.Tier
 import dev.eikichi.mactrackpad.settings.Settings
 import dev.eikichi.mactrackpad.settings.SettingsRepository
 import dev.eikichi.mactrackpad.wake.WakeRunner
@@ -74,7 +75,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val wakeState: StateFlow<WakeState> = WakeRunner.state
-    val udpActive: StateFlow<Boolean> = connection.udpActive
+    val activeTier: StateFlow<Tier> = connection.activeTier
 
     /** Wake the paired Mac; on success reconnect immediately instead of waiting for backoff. */
     fun wake() {

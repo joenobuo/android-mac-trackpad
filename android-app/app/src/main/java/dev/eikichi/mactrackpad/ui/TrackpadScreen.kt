@@ -39,6 +39,7 @@ import dev.eikichi.mactrackpad.gesture.GestureInterpreter
 import dev.eikichi.mactrackpad.gesture.ScrollInertia
 import dev.eikichi.mactrackpad.gesture.TrackpadAction
 import dev.eikichi.mactrackpad.net.ConnectionState
+import dev.eikichi.mactrackpad.net.Tier
 import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.text.ShortcutRailState
 import dev.eikichi.mactrackpad.wake.WakeState
@@ -63,7 +64,7 @@ fun TrackpadScreen(
     textSendMode: SendMode = SendMode.LIVE,
     onTextSendModeChange: (SendMode) -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    udpActive: Boolean = false,
+    activeTier: Tier = Tier.WS,
     holdReleaseRequests: Flow<Unit> = emptyFlow(),
 ) {
     val density = LocalDensity.current
@@ -158,7 +159,7 @@ fun TrackpadScreen(
             state = state,
             hostName = hostName,
             wakeState = wakeState,
-            udpActive = udpActive,
+            activeTier = activeTier,
             keyboardOpen = keyboardOpen,
             onWake = onWake,
             onToggleKeyboard = { keyboardOpen = !keyboardOpen },
