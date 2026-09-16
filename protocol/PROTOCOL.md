@@ -53,7 +53,7 @@ Mac は起動中、BLE ペリフェラルとして次のサービスを常時ア
 | `7a4d0002-5f2e-4b0a-9c0d-3f1e2d3c4b5a` | inbox: Write Without Response。Android → Mac。中身は UDP チャネルと同じデータグラム（`sid` 付き `ping` / `mv` / `scr` の JSON、1 書き込み = 1 データグラム） |
 | `7a4d0003-5f2e-4b0a-9c0d-3f1e2d3c4b5a` | outbox: Notify。Mac → Android。`ping` への応答 `{"t":"pong"}` のみ |
 
-- Android は WebSocket 認証で `ready.bleId` を受け取ってから、サービス UUID とローカル名の両方が一致する端末だけをスキャンして繋ぐ。ボンディングはしない
+- Android は WebSocket 認証で `ready.bleId` を受け取ってから、サービス UUID でスキャンし、ローカル名が `MT-<bleId>` と一致する端末だけに繋ぐ（両方を 1 つのフィルタにすると、macOS が名前をスキャン応答側に分けたときにハードウェアフィルタで取りこぼすため）。ボンディングはしない
 - 認証は UDP と同じ `sid`。`sid` が無効なデータグラムは黙って破棄する
 - Android は接続後に MTU 247 を要求する。データグラムは 100 バイト未満なので分割しない
 - ハートビートは UDP と同じ（2 秒ごとの `ping`、3 回無応答で Down）。段の切替は `docs/superpowers/specs/2026-09-15-transport-ladder-design.md` §4 のラダーに従う
