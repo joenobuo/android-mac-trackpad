@@ -23,8 +23,8 @@ import android.util.Log
  * One BLE link to the Mac's `MT-<bleId>` peripheral for the `mv`/`scr` fast path. Datagrams are
  * the UDP ones ([UdpCodec]); each is one Write Without Response on the inbox characteristic, and
  * pongs arrive as notifications on the outbox. Android allows one in-flight GATT write at a time,
- * so outgoing traffic is held in three slots (latest summed mv, latest summed scr, ping flag)
- * that drain on each write completion — a stalled link therefore never queues stale motion.
+ * so outgoing traffic is held in [OutgoingSlots] (summed mv, summed scr, ping flag) that drain on
+ * each write completion — a stalled link therefore never queues stale motion.
  *
  * Callbacks ([onReady], [onPong], [onLost]) fire on Binder threads; the owner hops to its own
  * dispatcher. All mutable state here is guarded by [lock]. [onLost] is meant to fire at most once,
@@ -43,7 +43,7 @@ class BleChannel(
     private val onReady: () -> Unit,
     private val onPong: () -> Unit,
     private val onLost: () -> Unit,
-) : MoveTransport {
+) : BleLink {
     companion object {
         private const val TAG = "Ble"
         private const val MTU = 247
@@ -59,15 +59,11 @@ class BleChannel(
     private var inbox: BluetoothGattCharacteristic? = null
     private var ready = false
     private var closed = false
-    private var writing = false
-    // Outgoing slots (see class doc).
-    private var mvDx = 0f; private var mvDy = 0f; private var mvPending = false
-    private var scrDx = 0f; private var scrDy = 0f; private var scrPending = false
-    private var pingPending = false
+    private val slots = OutgoingSlots()
     private val timeoutHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** Scans for the Mac and connects. Calls [onReady] once notifications are enabled, or [onLost]. */
-    fun start() {
+    override fun start() {
         val adapter = manager.adapter
         val s = adapter?.bluetoothLeScanner
         if (adapter == null || !adapter.isEnabled || s == null) { lost("bluetooth off"); return }
@@ -145,7 +141,7 @@ class BleChannel(
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
-            synchronized(lock) { writing = false }
+            synchronized(lock) { slots.complete() }
             drain()
         }
 
@@ -162,17 +158,17 @@ class BleChannel(
     private fun handleNotify(value: ByteArray) { if (UdpCodec.isPong(value, value.size)) onPong() }
 
     override fun sendMv(dx: Float, dy: Float) {
-        synchronized(lock) { mvDx += dx; mvDy += dy; mvPending = true }
+        synchronized(lock) { slots.offerMv(dx, dy) }
         drain()
     }
 
     override fun sendScr(dx: Float, dy: Float) {
-        synchronized(lock) { scrDx += dx; scrDy += dy; scrPending = true }
+        synchronized(lock) { slots.offerScr(dx, dy) }
         drain()
     }
 
     override fun sendPing() {
-        synchronized(lock) { pingPending = true }
+        synchronized(lock) { slots.offerPing() }
         drain()
     }
 
@@ -185,31 +181,17 @@ class BleChannel(
         }
     }
 
-    /** Which outgoing slot [drain] last took a datagram from — kept so a failed write can restore it. */
-    private enum class Kind { PING, MV, SCR }
-
     /** Writes at most one datagram if the link is ready and no write is in flight. Ping first. */
     private fun drain() {
-        var kind = Kind.PING
-        var dx = 0f
-        var dy = 0f
-        val (g, c, bytes) = synchronized(lock) {
-            val g = gatt; val c = inbox
-            if (!ready || writing || closed || g == null || c == null) return
-            val bytes = when {
-                pingPending -> { pingPending = false; kind = Kind.PING; UdpCodec.ping(sid) }
-                mvPending -> {
-                    mvPending = false; kind = Kind.MV; dx = mvDx; dy = mvDy
-                    val b = UdpCodec.mv(sid, mvDx, mvDy); mvDx = 0f; mvDy = 0f; b
-                }
-                scrPending -> {
-                    scrPending = false; kind = Kind.SCR; dx = scrDx; dy = scrDy
-                    val b = UdpCodec.scr(sid, scrDx, scrDy); scrDx = 0f; scrDy = 0f; b
-                }
-                else -> return
-            }
-            writing = true
-            Triple(g, c, bytes)
+        val (g, c, d) = synchronized(lock) {
+            val g = gatt
+            val c = inbox
+            if (!ready || closed || g == null || c == null) null else slots.take()?.let { Triple(g, c, it) }
+        } ?: return
+        val bytes = when (d.kind) {
+            OutgoingSlots.Kind.PING -> UdpCodec.ping(sid)
+            OutgoingSlots.Kind.MV -> UdpCodec.mv(sid, d.dx, d.dy)
+            OutgoingSlots.Kind.SCR -> UdpCodec.scr(sid, d.dx, d.dy)
         }
         val ok = runCatching {
             if (Build.VERSION.SDK_INT >= 33) {
@@ -223,19 +205,10 @@ class BleChannel(
                 g.writeCharacteristic(c)
             }
         }.getOrDefault(false)
-        if (!ok) {
-            // Busy or failed: release the slot and put the datagram back so the next drain()
-            // retries it instead of losing it — mv/scr merge back into anything that accumulated
-            // meanwhile, ping just re-arms the flag for the next heartbeat.
-            synchronized(lock) {
-                writing = false
-                when (kind) {
-                    Kind.PING -> pingPending = true
-                    Kind.MV -> { mvDx += dx; mvDy += dy; mvPending = true }
-                    Kind.SCR -> { scrDx += dx; scrDy += dy; scrPending = true }
-                }
-            }
-        }
+        // Busy or failed: release the slot and put the datagram back so the next drain() retries
+        // it instead of losing it — mv/scr merge back into anything that accumulated meanwhile,
+        // ping just re-arms the flag for the next heartbeat.
+        if (!ok) synchronized(lock) { slots.restore(d) }
     }
 
     private fun lost(reason: String) {

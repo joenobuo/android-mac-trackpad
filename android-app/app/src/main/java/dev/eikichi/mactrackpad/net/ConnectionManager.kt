@@ -89,7 +89,7 @@ class ConnectionManager(
     injectedConn: CoroutineDispatcher? = null,
     private val resolveHost: (suspend (hostName: String) -> String?)? = null,
     private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
-    private val bleFactory: ((bleId: String, sid: String, onReady: () -> Unit, onPong: () -> Unit, onLost: () -> Unit) -> BleChannel?)? = null,
+    private val bleFactory: ((bleId: String, sid: String, onReady: () -> Unit, onPong: () -> Unit, onLost: () -> Unit) -> BleLink?)? = null,
 ) {
     /** Owned (and closed by [shutdown]) only when the caller did not inject a dispatcher. */
     private val ownsDispatcher = injectedConn == null
@@ -131,7 +131,7 @@ class ConnectionManager(
     private val udpHealth = TransportHealth()
     private val bleHealth = TransportHealth()
     private val ladder = TransportLadder()
-    /** BLE tier channel; null until a BleChannel is adopted. */
+    /** BLE tier channel; null until a [BleLink] is adopted. */
     @Volatile private var ble: MoveTransport? = null
     @Volatile private var udpHeartbeat: Job? = null
     private var bleEnabled = false
@@ -418,7 +418,7 @@ class ConnectionManager(
         val factory = bleFactory ?: return
         if (!bleEnabled) return
         bleJob = scope.launch(conn) {
-            val holder = arrayOfNulls<BleChannel>(1)
+            val holder = arrayOfNulls<BleLink>(1)
             val channel = factory(
                 id, sid,
                 /* onReady */ {

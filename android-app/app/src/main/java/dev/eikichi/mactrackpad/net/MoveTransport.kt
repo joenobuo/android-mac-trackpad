@@ -15,3 +15,14 @@ interface MoveTransport : Closeable {
     /** The ladder made this tier active (true) or moved traffic off it (false). Default: no-op. */
     fun onActiveChanged(active: Boolean) {}
 }
+
+/**
+ * The BLE tier's wire. Unlike the other tiers, the link is not live when the object exists: the
+ * owner constructs it, then calls [start] to scan and connect, and learns the outcome through the
+ * callbacks the implementation took at construction. Kept as an interface so ConnectionManager's
+ * BLE lifecycle can be exercised without a Bluetooth stack.
+ */
+interface BleLink : MoveTransport {
+    /** Begins scanning and connecting. Returns immediately; the outcome arrives by callback. */
+    fun start()
+}
