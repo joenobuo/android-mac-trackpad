@@ -56,7 +56,13 @@ extension BleServer: CBPeripheralManagerDelegate {
         switch m.state {
         case .poweredOn: publishService(m)
         case .unauthorized: NSLog("BleServer: Bluetooth permission denied; BLE tier unavailable")
-        default: break
+        // Everything else means no peripheral: Bluetooth off, hardware that does not support it,
+        // a stack reset, or a state we have not been told yet. Log which, so "the Bluetooth tier
+        // never comes up" is diagnosable from the console alone.
+        case .poweredOff, .unsupported, .resetting, .unknown:
+            NSLog("BleServer: state %d; BLE tier unavailable", m.state.rawValue)
+        @unknown default:
+            NSLog("BleServer: state %d; BLE tier unavailable", m.state.rawValue)
         }
     }
 
