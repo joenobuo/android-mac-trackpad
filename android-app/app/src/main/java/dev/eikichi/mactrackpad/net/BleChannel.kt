@@ -22,7 +22,7 @@ import android.os.ParcelUuid
 import android.util.Log
 
 /**
- * One BLE link to the Mac's `MT-<bleId>` peripheral for the `mv`/`scr` fast path. Datagrams are
+ * One BLE link to the Mac's peripheral for the `mv`/`scr` fast path. Datagrams are
  * the UDP ones ([UdpCodec]); each is one Write Without Response on the inbox characteristic, and
  * pongs arrive as notifications on the outbox. Android allows one in-flight GATT write at a time,
  * so outgoing traffic is held in [OutgoingSlots] (summed mv, summed scr, ping flag) that drain on
@@ -40,13 +40,19 @@ import android.util.Log
  * starts: a Binder thread already past that check when [close] runs can still deliver [onLost]
  * after [close] has returned. The owner must treat such a late [onLost] as a no-op.
  *
+ * Identification: macOS advertises the service as a BLE 5 extended advertisement and leaves the
+ * local name out of it, so the scan must be extended-aware and an unnamed peripheral cannot be
+ * rejected up front. Anything advertising the service is connected to, and the `ident`
+ * characteristic (the Mac's `bleId`) is read before subscribing; a mismatch means some other
+ * Companion, whose address is remembered in [rejected] while the scan restarts.
+ *
  * Permissions (BLUETOOTH_SCAN / BLUETOOTH_CONNECT on API 31+, ACCESS_FINE_LOCATION below) must be
  * granted before construction; the owner checks. The lint suppression below reflects that.
  */
 @SuppressLint("MissingPermission")
 class BleChannel(
     private val context: Context,
-    bleId: String,
+    private val bleId: String,
     private val sid: String,
     private val onReady: () -> Unit,
     private val onPong: () -> Unit,
@@ -65,6 +71,11 @@ class BleChannel(
     private var connecting = false
     private var gatt: BluetoothGatt? = null
     private var inbox: BluetoothGattCharacteristic? = null
+    private var outbox: BluetoothGattCharacteristic? = null
+    /** Addresses whose `ident` was some other Mac's `bleId`; the scan skips them. */
+    private val rejected = mutableSetOf<String>()
+    /** Bumped by every [scan]; an older scan's timeout sees the change and stays quiet. */
+    private var scanGen = 0
     private var ready = false
     private var closed = false
     private val slots = OutgoingSlots()
@@ -83,29 +94,51 @@ class BleChannel(
         val s = adapter?.bluetoothLeScanner
         if (adapter == null || !adapter.isEnabled || s == null) { lost("bluetooth off"); return }
         synchronized(lock) { scanner = s }
+        scan()
+    }
+
+    /**
+     * Starts (or restarts, after an `ident` mismatch) the scan and arms its timeout. Only the
+     * newest scan's timeout can fire — see [scanGen].
+     */
+    private fun scan() {
+        val (s, gen) = synchronized(lock) {
+            if (closed) return
+            (scanner ?: return) to ++scanGen
+        }
         // Service UUID only: macOS can split a 128-bit service UUID and the local name across the
         // advertisement and the scan response, and a filter combining both then never matches on
         // hardware that offloads filtering. The name is checked in onScanResult instead.
         val filter = ScanFilter.Builder()
             .setServiceUuid(ParcelUuid(BleUuids.SERVICE))
             .build()
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        // setLegacy(false) reports extended (BLE 5) advertisements as well as legacy ones, and
+        // macOS only ever sends the extended kind: with the default legacy-only scan the Mac is
+        // never seen at all. Both setters are API 26, which is our minSdk.
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setLegacy(false)
+            .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+            .build()
         s.startScan(listOf(filter), settings, scanCallback)
         handler.postDelayed({
-            val fire = synchronized(lock) { gatt == null && !closed }
+            val fire = synchronized(lock) { gatt == null && !closed && scanGen == gen }
             if (fire) lost("scan timeout") // teardown() stops the scan
         }, SCAN_TIMEOUT_MS)
     }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            // The scan filter only matched the service UUID (see start()); confirm the name here,
-            // since it and the service UUID may have arrived in separate advertisement packets.
+            // The scan filter only matched the service UUID (see scan()). A name, when there is
+            // one, must be ours — it and the service UUID may arrive in separate packets. macOS
+            // advertises no name at all, so a nameless peripheral is connected to and then
+            // identified by reading `ident`.
             val advertised = result.scanRecord?.deviceName ?: result.device.name
-            if (advertised != name) return
+            if (advertised != null && advertised != name) return
             val device = result.device
+            val address = device.address
             val s = synchronized(lock) {
-                if (gatt != null || closed || connecting) return
+                if (gatt != null || closed || connecting || address in rejected) return
                 connecting = true
                 scanner
             }
@@ -123,9 +156,13 @@ class BleChannel(
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 g.requestMtu(MTU)
-            } else {
-                lost("disconnected status=$status")
+                return
             }
+            // A peripheral dropped after an ident mismatch reports that disconnect here: it is the
+            // teardown we asked for while the scan looks for the right Mac, not the link dying.
+            val address = g.device.address
+            if (synchronized(lock) { address in rejected }) return
+            lost("disconnected status=$status")
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) { g.discoverServices() }
@@ -134,17 +171,20 @@ class BleChannel(
             val service = g.getService(BleUuids.SERVICE) ?: run { lost("service missing"); return }
             val ib = service.getCharacteristic(BleUuids.INBOX) ?: run { lost("inbox missing"); return }
             val ob = service.getCharacteristic(BleUuids.OUTBOX) ?: run { lost("outbox missing"); return }
-            synchronized(lock) { inbox = ib }
-            g.setCharacteristicNotification(ob, true)
-            val cccd = ob.getDescriptor(BleUuids.CCCD) ?: run { lost("cccd missing"); return }
-            if (Build.VERSION.SDK_INT >= 33) {
-                g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-            } else {
-                @Suppress("DEPRECATION")
-                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                @Suppress("DEPRECATION")
-                g.writeDescriptor(cccd)
-            }
+            val id = service.getCharacteristic(BleUuids.IDENT) ?: run { lost("ident missing"); return }
+            synchronized(lock) { inbox = ib; outbox = ob }
+            // Identify before subscribing: the advertisement carries no name, so this read is the
+            // only thing that tells us whether this is the Mac our WebSocket session belongs to.
+            if (!g.readCharacteristic(id)) lost("ident read rejected")
+        }
+
+        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+            if (Build.VERSION.SDK_INT < 33) handleIdent(g, c, c.value ?: ByteArray(0), status)
+        }
+
+        override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+            handleIdent(g, c, value, status)
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
@@ -171,6 +211,49 @@ class BleChannel(
     }
 
     private fun handleNotify(value: ByteArray) { if (UdpCodec.isPong(value, value.size)) onPong() }
+
+    /**
+     * Result of the `ident` read: our own `bleId` means this is the right Mac and the link can be
+     * subscribed, anything else means another Companion is in range — remember its address, drop
+     * the connection and keep scanning. A wrong peer does not lose the channel.
+     */
+    private fun handleIdent(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
+        if (c.uuid != BleUuids.IDENT) return
+        if (status != BluetoothGatt.GATT_SUCCESS) { lost("ident read failed $status"); return }
+        if (value.toString(Charsets.UTF_8) == bleId) { subscribe(g); return }
+        Log.i(TAG, "ident mismatch; scanning again")
+        val address = g.device.address
+        val restart = synchronized(lock) {
+            rejected += address
+            connecting = false
+            if (gatt === g) gatt = null
+            inbox = null
+            outbox = null
+            ready = false
+            !closed
+        }
+        // disconnect()/close() block and this is a Binder callback thread; the scan restart rides
+        // along on our own looper so the two stay ordered.
+        handler.post {
+            runCatching { g.disconnect(); g.close() }
+            if (restart) scan()
+        }
+    }
+
+    /** Enables outbox notifications; [BluetoothGattCallback.onDescriptorWrite] finishes the handshake. */
+    private fun subscribe(g: BluetoothGatt) {
+        val ob = synchronized(lock) { outbox } ?: run { lost("outbox missing"); return }
+        g.setCharacteristicNotification(ob, true)
+        val cccd = ob.getDescriptor(BleUuids.CCCD) ?: run { lost("cccd missing"); return }
+        if (Build.VERSION.SDK_INT >= 33) {
+            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        } else {
+            @Suppress("DEPRECATION")
+            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            @Suppress("DEPRECATION")
+            g.writeDescriptor(cccd)
+        }
+    }
 
     override fun sendMv(dx: Float, dy: Float) {
         synchronized(lock) { slots.offerMv(dx, dy) }
@@ -249,7 +332,7 @@ class BleChannel(
         val (s, g) = synchronized(lock) { scanner to gatt }
         runCatching { s?.stopScan(scanCallback) }
         runCatching { g?.disconnect(); g?.close() }
-        synchronized(lock) { gatt = null; inbox = null; ready = false }
+        synchronized(lock) { gatt = null; inbox = null; outbox = null; ready = false }
     }
 
     override fun close() {
