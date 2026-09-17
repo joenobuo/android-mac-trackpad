@@ -124,4 +124,43 @@ class ConnectionManagerBleTest {
         assertEquals(Tier.WS, h.cm.activeTier.value)
         h.cm.shutdown()
     }
+
+    @Test
+    fun enablingTheSettingWhileConnectedStartsALink() = runTest {
+        val h = Harness(this)
+        h.cm.debugReady("Mac", "sid1", "abcd1234"); runCurrent()
+        assertEquals(0, h.links.size)
+        h.cm.setBleEnabled(true); runCurrent()
+        assertEquals(1, h.links.size); assertEquals(1, h.links[0].started)
+        h.cm.shutdown()
+    }
+
+    @Test
+    fun kickIsANoOpWithoutAPairingTokenEvenWithBleUp() = runTest {
+        val h = Harness(this)
+        h.cm.setBleEnabled(true); runCurrent()
+        h.cm.debugReady("Mac", "sid1", "abcd1234"); runCurrent()
+        h.links[0].ready(); h.links[0].pong(); runCurrent()
+        val before = h.links[0].pings
+        h.cm.kick(); runCurrent()
+        // debugReady() never sets `target` (see its KDoc), so kick()'s
+        // `target?.third == null` guard (ConnectionManager.kick) fires before the ping path
+        // (`ble?.sendPing()`) is ever reached — this harness cannot drive that path without a
+        // real socket, so this pins the reachable behavior instead: kick() is a no-op here.
+        assertEquals(before, h.links[0].pings)
+        h.cm.shutdown()
+    }
+
+    @Test
+    fun disconnectForgetsTheSessionSoReenablingStartsNothing() = runTest {
+        val h = Harness(this)
+        h.cm.setBleEnabled(true); runCurrent()
+        h.cm.debugReady("Mac", "sid1", "abcd1234"); runCurrent()
+        h.links[0].ready(); h.links[0].pong(); runCurrent()
+        h.cm.disconnect(); runCurrent()
+        h.cm.setBleEnabled(false); runCurrent()
+        h.cm.setBleEnabled(true); runCurrent()
+        assertEquals(1, h.links.size)                     // bleId/udpSid were cleared by closed()
+        h.cm.shutdown()
+    }
 }
