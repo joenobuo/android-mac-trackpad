@@ -84,7 +84,7 @@ private class TunedSocketFactory : SocketFactory() {
  */
 class ConnectionManager(
     private val scope: CoroutineScope,
-    private val repo: PairingRepository,
+    private val repo: PairingStore,
     private val deviceName: String,
     injectedConn: CoroutineDispatcher? = null,
     private val resolveHost: (suspend (hostName: String) -> String?)? = null,
@@ -264,6 +264,19 @@ class ConnectionManager(
             is Message.Ping -> socket?.send(Wire.encode(Message.Pong))
             is Message.Pong -> missedPongs = 0
             else -> {}
+        }
+    }
+
+    /**
+     * Test seam: puts the manager into the state a `ready` message would, without a socket.
+     * Runs on [conn] like the real path. Never call from production code.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun debugReady(hostName: String, udpSid: String?, bleId: String?) {
+        scope.launch(conn) {
+            this@ConnectionManager.udpSid = udpSid
+            this@ConnectionManager.bleId = bleId
+            onReady(hostName)
         }
     }
 

@@ -26,6 +26,11 @@ android {
     }
 
     buildFeatures { compose = true }
+
+    testOptions {
+        // ConnectionManager calls android.util.Log; in JVM tests those become no-ops.
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
