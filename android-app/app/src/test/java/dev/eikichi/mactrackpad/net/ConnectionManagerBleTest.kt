@@ -30,12 +30,10 @@ class ConnectionManagerBleTest {
         assertEquals(1, h.links.size); assertEquals(1, h.links[0].started)
         assertEquals(Tier.WS, h.cm.activeTier.value)
         h.links[0].ready(); runCurrent()
-        // Two probes, not one: the adoption hop pings directly ("first probe now rather than in
-        // 500 ms", ConnectionManager.startBle/onReady) and the heartbeat it starts on the same
-        // hop runs its first tick immediately — bleHealth was just reset(), so it is DOWN with no
-        // lastPingAt and TransportHealth.onTick returns true at once (startHeartbeat delays
-        // *after* the tick).
-        assertEquals(2, h.links[0].pings)
+        // One probe, not a separate adoption ping: the heartbeat started on the same hop runs its
+        // first tick immediately — bleHealth was just reset(), so it is DOWN with no lastPingAt and
+        // TransportHealth.onTick returns true at once (startHeartbeat delays *after* the tick).
+        assertEquals(1, h.links[0].pings)
         assertEquals(Tier.WS, h.cm.activeTier.value)      // not until a pong
         h.links[0].pong(); runCurrent()
         assertEquals(Tier.BLE, h.cm.activeTier.value)
