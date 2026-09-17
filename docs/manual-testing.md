@@ -172,3 +172,4 @@ Mac 側の準備: 再ビルド後は `tccutil reset Accessibility dev.eikichi.ma
 - [ ] Mac から離れて（10 m 以上、壁越し）Bluetooth が切れる → ⚡ 薄灰（WebSocket）。近づく → 数秒で Bluetooth マークが戻る（1s→10s のバックオフで再接続）
 - [ ] 「Bluetooth を使う」を OFF → Bluetooth マークが消え、Mac 側との BLE 接続が切れる（Mac のログ `BleServer` に central の切断が出る）
 - [ ] アプリを閉じて 1 分放置 → Mac のアドバタイズは続いている（スキャナで見える）
+- [ ] （計測）`adb logcat -s Conn:D | grep "ble pong"` で待機中(UDP ON、BLE は裏で接続)の RTT を 1 分ほど眺める。多くが 150 ms 超なら `state=DEGRADED` が続くはず。数値を記録し、spec §5.4/§5.7 の LOW_POWER 前提を見直す材料にする

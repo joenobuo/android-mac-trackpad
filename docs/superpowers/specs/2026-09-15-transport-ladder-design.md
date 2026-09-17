@@ -149,6 +149,7 @@ Wi-Fi の電波が弱い環境でカーソル移動とスクロールが止ま�
   - `TransportLadder` の状態機械: 降格、昇格、ヒステリシス(降格後 10 秒は昇格しない)、`Degraded` 判定。仮想時間で検証。
   - `TransportHealth`: 既存の `UdpHealth` テストを移植し、`Degraded` のケースを追加。
   - WebSocket バックプレッシャー: キューが詰まっている間は合算され、空いた時点で 1 件だけ送られる。
+  - `ConnectionManager` の BLE ライフサイクル(`FakeBleLink` + `debugReady`): ready 後の開始、初回 pong で採用、切断時のバックオフ再接続(1s→2s)、古いセッションのリンク拒否、pong 3 回欠けで降格+再接続、設定 OFF と切断でのクローズ
 - Mac 単体テスト
   - `UdpGate` が BLE 由来のバイト列を UDP と同じく sid 検証して注入する。
   - `BleServer` は CoreBluetooth 依存を薄く保ち、テストはデコードとルーティングに限定。
