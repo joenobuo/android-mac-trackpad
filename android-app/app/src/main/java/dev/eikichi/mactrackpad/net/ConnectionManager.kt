@@ -440,6 +440,9 @@ class ConnectionManager(
                         if (me != null && ble === me) {
                             val now = clock()
                             bleHealth.onPong(now)
+                            // Standby BLE sits at LOW_POWER (100–125 ms interval), so this is the
+                            // number that decides whether the tier reads Degraded while idle.
+                            Log.d(TAG, "ble pong rtt=${bleHealth.lastRttMs}ms state=${bleHealth.state}")
                             publish(Tier.BLE, bleHealth, now)
                         }
                     }

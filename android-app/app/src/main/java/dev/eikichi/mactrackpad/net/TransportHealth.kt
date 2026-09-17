@@ -18,6 +18,9 @@ class TransportHealth(
 ) {
     var state: HealthState = HealthState.DOWN
         private set
+    /** Round trip of the most recent pong that answered exactly one outstanding ping; -1 if none yet. */
+    var lastRttMs: Long = -1
+        private set
     private var unanswered = 0
     private var slowStreak = 0
     private var lastPingAt = -1L
@@ -40,6 +43,7 @@ class TransportHealth(
         // was at least a heartbeat late (or lost), so count it as slow. With none outstanding
         // (an out-of-band ping from kick(), or a duplicate pong) there is nothing to measure, so
         // it is neutral rather than judged against a stale heartbeat ping.
+        if (unanswered == 1 && lastPingAt >= 0) lastRttMs = nowMs - lastPingAt
         val slow = unanswered > 1 ||
             (unanswered == 1 && lastPingAt >= 0 && nowMs - lastPingAt > degradedRttMs)
         unanswered = 0
@@ -47,5 +51,5 @@ class TransportHealth(
         state = if (slowStreak >= degradedCount) HealthState.DEGRADED else HealthState.HEALTHY
     }
 
-    fun reset() { state = HealthState.DOWN; unanswered = 0; slowStreak = 0; lastPingAt = -1 }
+    fun reset() { state = HealthState.DOWN; unanswered = 0; slowStreak = 0; lastPingAt = -1; lastRttMs = -1 }
 }
