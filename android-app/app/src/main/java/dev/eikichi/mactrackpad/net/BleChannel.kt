@@ -74,8 +74,13 @@ class BleChannel(
     private var outbox: BluetoothGattCharacteristic? = null
     /** Addresses whose `ident` was some other Mac's `bleId`; the scan skips them. */
     private val rejected = mutableSetOf<String>()
-    /** Bumped by every [scan]; an older scan's timeout sees the change and stays quiet. */
-    private var scanGen = 0
+    /** One shared runnable so close() can remove exactly this, not everything queued. */
+    private val scanTimeout = Runnable {
+        val fire = synchronized(lock) { gatt == null && !closed && !teardownRequested }
+        if (fire) lost("scan timeout") // teardown() stops the scan
+    }
+    /** Set once by whichever of lost()/close() comes first; the other becomes a no-op. */
+    private var teardownRequested = false
     private var ready = false
     private var closed = false
     private val slots = OutgoingSlots()
@@ -98,13 +103,13 @@ class BleChannel(
     }
 
     /**
-     * Starts (or restarts, after an `ident` mismatch) the scan and arms its timeout. Only the
-     * newest scan's timeout can fire — see [scanGen].
+     * Starts (or restarts, after an `ident` mismatch) the scan and arms its timeout. Cancels any
+     * timeout a previous scan() call armed first, so only the current scan's can ever fire.
      */
     private fun scan() {
-        val (s, gen) = synchronized(lock) {
+        val s = synchronized(lock) {
             if (closed) return
-            (scanner ?: return) to ++scanGen
+            scanner ?: return
         }
         // Service UUID only: macOS can split a 128-bit service UUID and the local name across the
         // advertisement and the scan response, and a filter combining both then never matches on
@@ -121,10 +126,8 @@ class BleChannel(
             .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
             .build()
         s.startScan(listOf(filter), settings, scanCallback)
-        handler.postDelayed({
-            val fire = synchronized(lock) { gatt == null && !closed && scanGen == gen }
-            if (fire) lost("scan timeout") // teardown() stops the scan
-        }, SCAN_TIMEOUT_MS)
+        handler.removeCallbacks(scanTimeout)
+        handler.postDelayed(scanTimeout, SCAN_TIMEOUT_MS)
     }
 
     private val scanCallback = object : ScanCallback() {
@@ -314,17 +317,9 @@ class BleChannel(
     }
 
     private fun lost(reason: String) {
-        val notify = synchronized(lock) {
-            if (closed) return
-            closed = true
-            true
-        }
+        val notify = synchronized(lock) { if (closed) return; closed = true; true }
         Log.w(TAG, "lost: $reason")
-        handler.post { teardown() }
-        // The owner drops a lost channel without closing it (it is already dead), so quit here
-        // too or the thread would outlive the link. quitSafely still runs the teardown queued
-        // above; posts after it are no-ops, which is what a dead channel wants anyway.
-        thread.quitSafely()
+        requestTeardown()
         if (notify) onLost()
     }
 
@@ -335,14 +330,23 @@ class BleChannel(
         synchronized(lock) { gatt = null; inbox = null; outbox = null; ready = false }
     }
 
-    override fun close() {
-        synchronized(lock) { closed = true }
-        // Drop the scan timeout (and any teardown lost() already queued), then run exactly one
-        // teardown on our own thread and let the looper end once it has. teardown() is idempotent,
-        // so a second close() — or one racing lost() — costs nothing. Returns immediately: the
-        // caller's dispatcher must not block on disconnect()/close() of the GATT.
-        handler.removeCallbacksAndMessages(null)
+    /**
+     * Runs exactly one teardown on our thread and lets the looper end after it. lost() and
+     * close() both funnel through here, so a close() that races a lost() can neither drop the
+     * queued teardown nor post a second one after the looper has quit.
+     */
+    private fun requestTeardown() {
+        val first = synchronized(lock) { if (teardownRequested) false else { teardownRequested = true; true } }
+        if (!first) return
+        handler.removeCallbacks(scanTimeout)
         handler.post { teardown() }
         thread.quitSafely()
+    }
+
+    override fun close() {
+        synchronized(lock) { closed = true }
+        // requestTeardown() returns immediately: the caller's dispatcher must not block on
+        // disconnect()/close() of the GATT, which run on our own thread instead.
+        requestTeardown()
     }
 }

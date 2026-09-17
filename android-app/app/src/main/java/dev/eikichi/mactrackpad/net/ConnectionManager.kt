@@ -1,6 +1,8 @@
 package dev.eikichi.mactrackpad.net
 
 import android.util.Log
+import androidx.annotation.VisibleForTesting
+import dev.eikichi.mactrackpad.BuildConfig
 import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.protocol.Wire
 import kotlinx.coroutines.CoroutineDispatcher
@@ -84,7 +86,7 @@ private class TunedSocketFactory : SocketFactory() {
  */
 class ConnectionManager(
     private val scope: CoroutineScope,
-    private val repo: PairingRepository,
+    private val repo: PairingStore,
     private val deviceName: String,
     injectedConn: CoroutineDispatcher? = null,
     private val resolveHost: (suspend (hostName: String) -> String?)? = null,
@@ -267,6 +269,21 @@ class ConnectionManager(
         }
     }
 
+    /**
+     * Test seam: puts the manager into the state a `ready` message would, without a socket.
+     * Runs on [conn] like the real path. Never call from production code.
+     *
+     * `target` は設定しないので、`startUdp()` は何もしない(UDP 段はこのシームでは存在しない)。
+     */
+    @VisibleForTesting
+    internal fun debugReady(hostName: String, udpSid: String?, bleId: String?) {
+        scope.launch(conn) {
+            this@ConnectionManager.udpSid = udpSid
+            this@ConnectionManager.bleId = bleId
+            onReady(hostName)
+        }
+    }
+
     private fun onReady(hostName: String) {
         policy.onSuccess()
         missedPongs = 0
@@ -431,7 +448,9 @@ class ConnectionManager(
                         ble = me
                         bleAttempt = 0
                         bleHeartbeat = startHeartbeat(Tier.BLE, bleHealth) { ble }
-                        me.sendPing()          // first probe now rather than in 500 ms
+                        // No explicit probe here: startHeartbeat's first tick already pings on this
+                        // same instant, since bleHealth was just reset() (DOWN, lastPingAt == -1) and
+                        // TransportHealth.onTick returns true immediately.
                     }
                 },
                 /* onPong */ {
@@ -440,6 +459,9 @@ class ConnectionManager(
                         if (me != null && ble === me) {
                             val now = clock()
                             bleHealth.onPong(now)
+                            // Standby BLE sits at LOW_POWER (100–125 ms interval), so this is the
+                            // number that decides whether the tier reads Degraded while idle.
+                            if (BuildConfig.DEBUG) Log.d(TAG, "ble pong rtt=${bleHealth.lastRttMs}ms state=${bleHealth.state}")
                             publish(Tier.BLE, bleHealth, now)
                         }
                     }

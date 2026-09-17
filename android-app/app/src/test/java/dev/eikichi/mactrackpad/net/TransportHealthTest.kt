@@ -127,4 +127,20 @@ class TransportHealthTest {
         h.onTick(10_000); h.onPong(10_200) // slow again — streak restarted by the neutral pong
         assertEquals(HealthState.HEALTHY, h.state)
     }
+
+    @Test
+    fun lastRttIsMeasuredOnlyWhenExactlyOnePingWasOutstanding() {
+        val h = TransportHealth()
+        assertEquals(-1L, h.lastRttMs)
+        h.onTick(0); h.onPong(40)
+        assertEquals(40L, h.lastRttMs)
+        h.onTick(2_000); h.onTick(4_000); h.onPong(4_050)   // two outstanding: not measurable
+        assertEquals(40L, h.lastRttMs)
+        h.onPong(9_000)                                     // none outstanding: neutral, unchanged
+        assertEquals(40L, h.lastRttMs)
+        h.onTick(10_000); h.onPong(10_200)
+        assertEquals(200L, h.lastRttMs)
+        h.reset()
+        assertEquals(-1L, h.lastRttMs)
+    }
 }
