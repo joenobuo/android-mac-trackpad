@@ -16,7 +16,7 @@ sealed class Message {
     @Serializable @SerialName("paired")
     data class Paired(val token: String, val macAddr: String, val hostName: String) : Message()
 
-    @Serializable @SerialName("ready") data class Ready(val hostName: String, val udpSid: String? = null) : Message()
+    @Serializable @SerialName("ready") data class Ready(val hostName: String, val udpSid: String? = null, val bleId: String? = null) : Message()
 
     @Serializable @SerialName("err") data class Err(val code: String, val msg: String) : Message()
 

@@ -20,6 +20,9 @@ final class Server: @unchecked Sendable {
     /// and fed through this stream to a single MainActor consumer, so they never interleave out
     /// of arrival order.
     private let udpPipe = AsyncStream<Message>.makeStream(bufferingPolicy: .bufferingNewest(64))
+    /// Per-launch identity the phone uses to pick our BLE advertisement out of the neighbourhood.
+    let bleId: String = String((0..<8).map { _ in "0123456789abcdef".randomElement()! })
+    private var ble: BleServer?
 
     @MainActor
     init(state: AppState) {
@@ -62,6 +65,7 @@ final class Server: @unchecked Sendable {
                 guard let self else { return }
                 let session = Session(connection: conn, store: self.store, injector: self.injector,
                                       state: self.state, hostName: self.hostName, macAddr: self.macAddr,
+                                      bleId: self.bleId,
                                       onClose: { [weak self] id in self?.remove(id: id) },
                                       hasOtherAuthenticated: { [weak self] id in
                                           ((await self?.otherAuthenticatedSessions(excluding: id)) ?? 0) > 0
@@ -83,6 +87,14 @@ final class Server: @unchecked Sendable {
                               inject: { [weak self] m in self?.udpPipe.continuation.yield(m) })
             u.start()
             udp = u
+
+            // BLE fast path: same datagrams, same sid check, same ordered injection pipe.
+            let b = BleServer(localName: "MT-\(bleId)",
+                              bleId: bleId,
+                              isValidSid: { [weak self] in self?.isValidSid($0) ?? false },
+                              inject: { [weak self] m in self?.udpPipe.continuation.yield(m) })
+            b.start()
+            ble = b
         } catch {
             state.status = "起動失敗: \(error)"
         }

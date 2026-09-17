@@ -23,6 +23,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Android 端末からの接続を受け付けるために使います。</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Android 端末と Bluetooth で直接つなぐために使います。</string>
   <key>NSBonjourServices</key><array><string>_mactrackpad._tcp</string></array>
 </dict></plist>
 PLIST

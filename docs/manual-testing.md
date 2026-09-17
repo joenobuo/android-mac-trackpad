@@ -157,3 +157,18 @@ Mac 側の準備: 再ビルド後は `tccutil reset Accessibility dev.eikichi.ma
 - [ ] Android を機内モードに 10 秒 → WebSocket ごと切れて「未接続 · 再接続中」になり、解除後に再接続して「⚡（色付き）」が即（1 秒以内）付く（再接続でラダーがリセットされる）。UDP だけを止めた場合（Mac 側で 47800/udp をファイアウォールで塞ぐ等）は「⚡（薄い灰色）」に落ち、UDP の pong が 5 回連続で返り、降格から 10 秒以上経つと「⚡（色付き）」に戻る
 - [ ] 「⚡（薄い灰色）」の間もカーソルとスクロールが動く
 - [ ] 再接続直後にカーソルが一瞬飛ばない（切断前に溜まった移動が捨てられている）
+
+## Transport Ladder 3: BLE 段
+
+前提: 実機のみ（エミュレータは BLE 非対応）。Mac の Companion は Bluetooth 許可済み。Android は Wi-Fi 実 IP でペアリング済み。
+
+- [ ] Mac 起動後、nRF Connect 等のスキャナで `MT-xxxxxxxx` が見える（任意）
+- [ ] 設定「Bluetooth を使う」を ON → 権限ダイアログ → 許可 → トグルが ON のまま。拒否すると OFF に戻り「Bluetooth の権限が必要です」が説明文に出る
+- [ ] Bluetooth 本体を OFF にして ON にすると「Bluetooth をオンにしてください」が出て OFF のまま
+- [ ] UDP ON のまま: ヘッダーは ⚡ 色付き（UDP が上位）
+- [ ] 設定で UDP を OFF → 数秒で Bluetooth マーク（色付き）。カーソルとスクロールが動く。遅延は UDP より少し大きいが実用範囲
+- [ ] Bluetooth マークの間に Android の Wi-Fi を OFF → WebSocket が切れて「未接続 · 再接続中」になる（BLE は WS セッションに紐づくため単独では動かない）。Wi-Fi ON で再接続 → ⚡ または Bluetooth マークが戻る
+- [ ] UDP を ON に戻す → ⚡ 色付きに戻る（Bluetooth は裏で接続維持）
+- [ ] Mac から離れて（10 m 以上、壁越し）Bluetooth が切れる → ⚡ 薄灰（WebSocket）。近づく → 数秒で Bluetooth マークが戻る（1s→10s のバックオフで再接続）
+- [ ] 「Bluetooth を使う」を OFF → Bluetooth マークが消え、Mac 側との BLE 接続が切れる（Mac のログ `BleServer` に central の切断が出る）
+- [ ] アプリを閉じて 1 分放置 → Mac のアドバタイズは続いている（スキャナで見える）

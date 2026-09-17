@@ -1,5 +1,7 @@
 package dev.eikichi.mactrackpad.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.DesktopMac
 import androidx.compose.material.icons.outlined.Keyboard
@@ -52,8 +55,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.eikichi.mactrackpad.net.BlePermissions
 import dev.eikichi.mactrackpad.net.Pairing
 import dev.eikichi.mactrackpad.settings.Settings
 
@@ -111,6 +116,29 @@ fun SettingsScreen(
             SettingsGroup("接続") {
                 SettingSwitch(Icons.Outlined.Bolt, "移動とスクロールを UDP で送る", "低遅延。応答が無ければ自動で TCP に戻り、安定して復活したら（10〜15 秒後）UDP に戻ります", settings.udpMove) {
                     v -> onUpdate { it.copy(udpMove = v) }
+                }
+                val ctx = LocalContext.current
+                var bleReason by remember { mutableStateOf<String?>(null) }
+                val askBle = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+                    if (result.values.all { it }) {
+                        val why = BlePermissions.available(ctx)
+                        if (why == null) onUpdate { it.copy(bleMove = true) } else bleReason = why
+                    } else {
+                        bleReason = "Bluetooth の権限が必要です"
+                    }
+                }
+                SettingSwitch(
+                    Icons.Outlined.Bluetooth, "Bluetooth を使う",
+                    bleReason ?: "ONにするとWi-Fiの電波が弱い時でもスムーズに操作できることがあります",
+                    settings.bleMove,
+                ) { v ->
+                    if (!v) { bleReason = null; onUpdate { it.copy(bleMove = false) }; return@SettingSwitch }
+                    val why = BlePermissions.available(ctx)
+                    when {
+                        why == null -> { bleReason = null; onUpdate { it.copy(bleMove = true) } }
+                        !BlePermissions.granted(ctx) -> askBle.launch(BlePermissions.required())
+                        else -> bleReason = why
+                    }
                 }
             }
             SettingsGroup("テキスト送信") {

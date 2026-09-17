@@ -12,7 +12,7 @@ class MessageTest {
     @Test
     fun everyFixtureDecodesAndRoundTrips() {
         val files = fixtures.listFiles { f -> f.name.endsWith(".json") }!!.sortedBy { it.name }
-        assertEquals(20, files.size)
+        assertEquals(21, files.size)
         for (f in files) {
             val msg = Wire.decode(f.readText())
             val again = Wire.decode(Wire.encode(msg))
@@ -47,6 +47,14 @@ class MessageTest {
         assertEquals(Message.Ready("Mac Studio", "0123456789abcdef0123456789abcdef"),
             Wire.decode(File(fixtures, "ready.json").readText()))
         assertEquals(Message.Ready("X"), Wire.decode("""{"t":"ready","hostName":"X"}"""))
+        assertEquals("""{"t":"ready","hostName":"X"}""", Wire.encode(Message.Ready("X")))
+    }
+
+    @Test
+    fun readyCarriesOptionalBleId() {
+        assertEquals(Message.Ready("Mac Studio", "0123456789abcdef0123456789abcdef", "a1b2c3d4"),
+            Wire.decode(File(fixtures, "ready_ble.json").readText()))
+        assertEquals(Message.Ready("X", bleId = "deadbeef"), Wire.decode("""{"t":"ready","hostName":"X","bleId":"deadbeef"}"""))
         assertEquals("""{"t":"ready","hostName":"X"}""", Wire.encode(Message.Ready("X")))
     }
 

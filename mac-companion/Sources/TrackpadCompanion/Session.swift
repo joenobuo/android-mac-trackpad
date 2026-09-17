@@ -35,7 +35,7 @@ actor Session {
     private var cancelWhenDrained = false
 
     init(connection: NWConnection, store: PairingStore, injector: EventInjector, state: AppState,
-         hostName: String, macAddr: String, onClose: @escaping @Sendable (String) -> Void,
+         hostName: String, macAddr: String, bleId: String? = nil, onClose: @escaping @Sendable (String) -> Void,
          hasOtherAuthenticated: @escaping @Sendable (String) async -> Bool = { _ in false },
          onAuthenticated: @escaping @Sendable (String, String) -> Void = { _, _ in }) {
         self.connection = connection
@@ -45,7 +45,7 @@ actor Session {
         self.onClose = onClose
         self.hasOtherAuthenticated = hasOtherAuthenticated
         self.onAuthenticated = onAuthenticated
-        self.machine = SessionStateMachine(hostName: hostName, macAddr: macAddr, udpSid: udpSid)
+        self.machine = SessionStateMachine(hostName: hostName, macAddr: macAddr, udpSid: udpSid, bleId: bleId)
     }
 
     func start() {

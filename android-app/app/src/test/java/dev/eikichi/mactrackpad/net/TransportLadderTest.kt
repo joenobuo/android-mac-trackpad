@@ -126,4 +126,58 @@ class TransportLadderTest {
         l.report(Tier.UDP, X, 0)                                  // probe failed before first adoption
         assertEquals(Tier.UDP, l.report(Tier.UDP, H, 500))        // no hold-down: it was never demoted
     }
+
+    @Test
+    fun forgetDropsAnActiveTierToTheNextHealthyOne() {
+        val l = TransportLadder(); l.report(Tier.BLE, H, 0); l.report(Tier.UDP, H, 100)
+        assertEquals(Tier.BLE, l.forget(Tier.UDP))
+        assertEquals(Tier.BLE, l.active)
+    }
+
+    @Test
+    fun forgetOfAnInactiveTierLeavesActiveAlone() {
+        val l = TransportLadder(); l.report(Tier.BLE, H, 0); l.report(Tier.UDP, H, 100)
+        assertEquals(Tier.UDP, l.forget(Tier.BLE))
+    }
+
+    @Test
+    fun forgetClearsTheTiersHoldDownSoItAdoptsInstantlyAgain() {
+        val l = TransportLadder(); l.report(Tier.UDP, H, 0); l.report(Tier.UDP, X, 1_000)   // demoted
+        l.forget(Tier.UDP)
+        assertEquals(Tier.UDP, l.report(Tier.UDP, H, 2_000))
+    }
+
+    @Test
+    fun forgottenTierIsNotAFallbackTarget() {
+        val l = TransportLadder(); l.report(Tier.BLE, H, 0); l.report(Tier.UDP, H, 100)
+        l.forget(Tier.BLE)                                    // BLE torn down
+        assertEquals(Tier.WS, l.report(Tier.UDP, X, 1_000))   // not BLE
+    }
+
+    @Test
+    fun downFallsOntoADegradedLowerTierRatherThanWebSocket() {
+        val l = TransportLadder(); l.report(Tier.BLE, H, 0); l.report(Tier.UDP, H, 100)
+        l.report(Tier.BLE, D, 200)                                // standby BLE is merely slow
+        assertEquals(Tier.BLE, l.report(Tier.UDP, X, 1_000))
+    }
+
+    @Test
+    fun degradedLowerTierIsNotPromotedOverAHealthyActiveTier() {
+        val l = TransportLadder(); l.report(Tier.UDP, H, 0)
+        assertEquals(Tier.UDP, l.report(Tier.BLE, D, 100))
+    }
+
+    @Test
+    fun healthyLowerTierIsPreferredOverDegradedOne() {
+        // Only two non-WS tiers exist; check ordering by making BLE healthy and confirming UDP's Down lands there,
+        // then the symmetric: BLE degraded → still BLE (covered above). Keep this test as the HEALTHY case.
+        val l = TransportLadder(); l.report(Tier.BLE, H, 0); l.report(Tier.UDP, H, 100)
+        assertEquals(Tier.BLE, l.report(Tier.UDP, X, 1_000))
+    }
+
+    @Test
+    fun forgetWebSocketIsIgnored() {
+        val l = TransportLadder(); l.report(Tier.UDP, H, 0)
+        assertEquals(Tier.UDP, l.forget(Tier.WS))
+    }
 }

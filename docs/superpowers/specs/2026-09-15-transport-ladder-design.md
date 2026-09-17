@@ -49,8 +49,9 @@ Wi-Fi の電波が弱い環境でカーソル移動とスクロールが止ま�
 - `net/TransportLadder`: `mv` / `scr` の送り先を決める。優先順は `Udp > Ble > WebSocket`。
 - 各段は共通インターフェース `MoveTransport` を実装する。
   - `sendMv(dx, dy)` / `sendScr(dx, dy)` / `sendPing()` / `close()`
+  - `onActiveChanged(active)` — 段が現役になった/外れたときに呼ばれる。BLE は接続優先度の切替に使う
   - 健康状態は段ごとの `TransportHealth`(`Healthy / Degraded / Down`)が持ち、`TransportLadder.report(tier, state, now)` で報告する
-  - `start()` / `stop()` は 2 つ目の実装(BLE、ブランチ 3)と一緒に足す
+  - `start()` は BLE 側の `BleLink` にだけある(`ConnectionManager` が段ごとのライフサイクルを持つ)
 - 既存の `UdpHealth` は段ごとに共通化した `TransportHealth`(ハートビート状態機械)として再利用し、UDP 段と BLE 段の両方で使う。
 - WebSocket 段はセッションの本線(認証、キー入力、ジェスチャ)であり続ける。段の一つであると同時に常に存在する土台。WebSocket 自体が切れた場合は従来どおりの再接続処理(`ReconnectPolicy`)で、ラダーはリセットされる。
 
@@ -68,6 +69,7 @@ Wi-Fi の電波が弱い環境でカーソル移動とスクロールが止ま�
 - 昇格条件: 上位の段が連続 5 回(約 10 秒)`Healthy` を報告し、かつ直近の降格から 10 秒以上経過している。
 - 明確化(ブランチ 2 実装時): 一度も降格していない段は最初の Healthy で即昇格する(接続直後 1 秒以内に UDP が付く現状の体験を維持するため)。上記の「連続 5 回 + 10 秒」は降格を経験した段にだけ課す。
 - 明確化(ブランチ 2 最終レビュー): `Degraded` は品質の信号であって生死ではないので、落ち先が `WS` しか無い場合は降格しない(`Down` になるまで現役のまま)。BLE 段が Healthy なら `Degraded` でそちらへ降格する。
+- 明確化(ブランチ 3 最終レビュー): 降格の落ち先は Healthy な下位段を優先し、無ければ Degraded な下位段、それも無ければ WS(待機中の BLE は LOW_POWER のため Degraded になりがちだが、TCP よりは速い)。昇格は Healthy のみ。
 - 降格・昇格のたびに現役段を `StateFlow<ActiveTier>` で公開し、UI とログに出す。
 
 ### 4.4 UI
@@ -91,23 +93,25 @@ Wi-Fi の電波が弱い環境でカーソル移動とスクロールが止ま�
 - Mac は起動時にランダムな短い ID(`bleId`)を生成し、アドバタイズのローカル名に含める。
 - WebSocket の `ready` メッセージに `bleId` を追加する(`protocol/` の定義と fixtures を更新。省略可能フィールド)。
 - Android は WebSocket 認証完了後に、その `bleId` を持つ端末だけをスキャンして接続する。
+- 実機で判明: macOS は拡張広告(BLE 5)で出し、ローカル名を含めない。Android は拡張広告もスキャンし、名前が無い場合は接続後に `ident` キャラクタリスティック(`bleId`)で照合する。
 
 ### 5.3 認証
 
 - BLE のボンディング(OS のペアリング画面)は使わない。
 - データグラムに `udpSid` が含まれ、かつ現在のセッションの sid と一致しなければ Mac は捨てる(UDP と同じ)。
-- sid は WebSocket 認証済みセッションでのみ配布される。BLE は LAN より届く範囲が広いため、sid は 64 bit 以上の乱数であること。実装時に現状の長さを確認し、短ければ伸ばす。
+- sid は WebSocket 認証済みセッションでのみ配布される。BLE は LAN より届く範囲が広いため、sid は `UUID` 由来の乱数(hex 32 桁、実効約 122 bit)。確認済み(ブランチ 3)。BLE は暗号化もボンディングもしないので、電波が届く範囲の盗聴者は最初の `ping` から sid を得て `mv`/`scr` を注入できる。影響はカーソル移動とスクロールに限られる(`UdpGate` がそれ以外を捨てる)ことを承知の上での設計。
 
 ### 5.4 接続パラメータ
 
 - 接続後に MTU 247 を要求する。
-- 待機中は `CONNECTION_PRIORITY_LOW_POWER`。BLE が現役段になった瞬間に `CONNECTION_PRIORITY_HIGH`、現役でなくなったら `LOW_POWER` に戻す。
+- 待機中は `CONNECTION_PRIORITY_LOW_POWER`。BLE が現役段になった瞬間に `CONNECTION_PRIORITY_HIGH`、現役でなくなったら `LOW_POWER` に戻す(`MoveTransport.onActiveChanged` 経由)。
 
 ### 5.5 ライフサイクル(Android `net/BleChannel`)
 
 - WebSocket セッションが確立し、設定の「Bluetooth を使う」が ON で、権限があるときに開始する。
 - WebSocket セッションが終わったら(切断ボタン、アプリ終了、再接続待ち)BLE も切る。
 - BLE 接続が切れたら段を `Down` にし、設定が ON の間は 1s→10s の指数バックオフで再接続を試み続ける。
+- BLE の pong が 3 回途切れて Down になったら、Android は BLE を切って再接続する(GATT の書き込み完了が来なくなるケースの回復)。
 
 ### 5.6 権限と設定
 

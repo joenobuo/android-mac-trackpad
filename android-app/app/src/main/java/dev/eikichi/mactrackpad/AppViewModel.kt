@@ -9,6 +9,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.eikichi.mactrackpad.gesture.VolumeAction
 import dev.eikichi.mactrackpad.gesture.VolumeButtonMapper
+import dev.eikichi.mactrackpad.net.BleChannel
+import dev.eikichi.mactrackpad.net.BlePermissions
 import dev.eikichi.mactrackpad.net.ConnectionManager
 import dev.eikichi.mactrackpad.net.ConnectionState
 import dev.eikichi.mactrackpad.net.HostResolver
@@ -41,6 +43,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val connection = ConnectionManager(
         viewModelScope, repo, "${Build.MANUFACTURER} ${Build.MODEL}",
         resolveHost = { name -> HostResolver(app).resolve(name, 3_000) },
+        // Runtime-permission gate lives in BlePermissions; the settings subscription below
+        // (setBleEnabled) decides whether the tier is actually turned on.
+        bleFactory = { bleId, sid, onReady, onPong, onLost ->
+            if (BlePermissions.granted(app)) BleChannel(getApplication(), bleId, sid, onReady, onPong, onLost) else null
+        },
     )
     val pairing = repo.pairing.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -139,6 +146,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             settings.map { it.udpMove }.distinctUntilChanged().collect { connection.setUdpEnabled(it) }
+        }
+        viewModelScope.launch {
+            settings.map { it.bleMove }.distinctUntilChanged().collect { connection.setBleEnabled(it) }
         }
         viewModelScope.launch {
             WakeRunner.state.collect {
