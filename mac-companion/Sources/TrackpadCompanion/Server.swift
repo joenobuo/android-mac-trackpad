@@ -90,6 +90,7 @@ final class Server: @unchecked Sendable {
 
             // BLE fast path: same datagrams, same sid check, same ordered injection pipe.
             let b = BleServer(localName: "MT-\(bleId)",
+                              bleId: bleId,
                               isValidSid: { [weak self] in self?.isValidSid($0) ?? false },
                               inject: { [weak self] m in self?.udpPipe.continuation.yield(m) })
             b.start()

@@ -11,8 +11,10 @@ final class BleServer: NSObject, @unchecked Sendable {
     static let service = CBUUID(string: "7a4d0001-5f2e-4b0a-9c0d-3f1e2d3c4b5a")
     static let inbox = CBUUID(string: "7a4d0002-5f2e-4b0a-9c0d-3f1e2d3c4b5a")
     static let outbox = CBUUID(string: "7a4d0003-5f2e-4b0a-9c0d-3f1e2d3c4b5a")
+    static let ident = CBUUID(string: "7a4d0004-5f2e-4b0a-9c0d-3f1e2d3c4b5a")
 
     private let localName: String
+    private let bleId: String
     private let isValidSid: @Sendable (String) -> Bool
     private let inject: @Sendable (Message) -> Void
     private let queue = DispatchQueue(label: "mactrackpad-ble", qos: .userInteractive)
@@ -20,8 +22,9 @@ final class BleServer: NSObject, @unchecked Sendable {
     private var outboxChar: CBMutableCharacteristic?
     private let pong = (try? Message.pong.encode()) ?? Data()
 
-    init(localName: String, isValidSid: @escaping @Sendable (String) -> Bool, inject: @escaping @Sendable (Message) -> Void) {
+    init(localName: String, bleId: String, isValidSid: @escaping @Sendable (String) -> Bool, inject: @escaping @Sendable (Message) -> Void) {
         self.localName = localName
+        self.bleId = bleId
         self.isValidSid = isValidSid
         self.inject = inject
     }
@@ -44,8 +47,13 @@ final class BleServer: NSObject, @unchecked Sendable {
         let inbox = CBMutableCharacteristic(type: Self.inbox, properties: [.writeWithoutResponse], value: nil, permissions: [.writeable])
         let outbox = CBMutableCharacteristic(type: Self.outbox, properties: [.notify], value: nil, permissions: [.readable])
         outboxChar = outbox
+        // macOS advertises as an extended (BLE 5) advertisement and leaves the local name out of
+        // it, so a central cannot tell which Mac it found before connecting. A read-only
+        // characteristic with a static value lets it check the bleId right after connecting; a
+        // static value is served by CoreBluetooth itself, so there is no didReceiveRead to handle.
+        let ident = CBMutableCharacteristic(type: Self.ident, properties: [.read], value: Data(bleId.utf8), permissions: [.readable])
         let service = CBMutableService(type: Self.service, primary: true)
-        service.characteristics = [inbox, outbox]
+        service.characteristics = [inbox, outbox, ident]
         m.removeAllServices()
         m.add(service)
     }
@@ -73,7 +81,8 @@ extension BleServer: CBPeripheralManagerDelegate {
     }
 
     func peripheralManagerDidStartAdvertising(_ m: CBPeripheralManager, error: Error?) {
-        if let error { NSLog("BleServer: advertising failed %@", "\(error)") }
+        if let error { NSLog("BleServer: advertising failed %@", "\(error)"); return }
+        NSLog("BleServer: advertising as %@", localName)
     }
 
     func peripheralManager(_ m: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
