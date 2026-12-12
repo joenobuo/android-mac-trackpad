@@ -30,6 +30,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         _ = AccessibilityGate.ensureTrusted()
     }
 
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        server?.refreshScreens()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // Nothing may stay physically held on the Mac after we exit (modifiers from `mod`, mouse buttons).
         // Synchronous: the process ends right after this returns, so this cannot be a Task that

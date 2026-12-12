@@ -5,6 +5,7 @@ import TrackpadCore
 @MainActor
 final class EventInjector {
     private var math: PointerMath
+    private var scroll = PointerMath(accelerationEnabled: false)
     private let text: TextInjector
     private var leftDown = false
     private var rightDown = false
@@ -17,6 +18,7 @@ final class EventInjector {
     init(accelerationEnabled: Bool, textMode: TextInjectionMode) {
         math = PointerMath(accelerationEnabled: accelerationEnabled)
         text = TextInjector(mode: textMode)
+        refreshScreens()
     }
 
     func setAcceleration(_ on: Bool) { math.accelerationEnabled = on }
@@ -24,13 +26,21 @@ final class EventInjector {
 
     private var cursor: CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
+    private var rects: [CGRect] = []
+
     /// CG coordinate space (origin top-left of main display). Keep the cursor on some screen.
-    private func clamp(_ p: CGPoint) -> CGPoint {
-        let mainHeight = NSScreen.screens.first?.frame.height ?? 0
-        let rects = NSScreen.screens.map { s -> CGRect in
+    func refreshScreens() {
+        let screens = NSScreen.screens
+        let mainHeight = screens.first?.frame.height ?? 0
+        rects = screens.map { s -> CGRect in
             CGRect(x: s.frame.origin.x, y: mainHeight - s.frame.origin.y - s.frame.height,
                    width: s.frame.width, height: s.frame.height)
         }
+        position = nil
+    }
+
+    private func clamp(_ p: CGPoint) -> CGPoint {
+        if rects.isEmpty { return p }
         if rects.contains(where: { $0.contains(p) }) { return p }
         // fall back: clamp into the nearest rect
         let r = rects.min(by: { $0.distance(to: p) < $1.distance(to: p) }) ?? .zero
@@ -48,6 +58,31 @@ final class EventInjector {
         ev.post(tap: .cghidEventTap)
     }
 
+    // Keep a menu-bar app responsive while receiving input. End the activity after
+    // a short pause, without preventing idle sleep or creating a timer per sample.
+    private var activity: NSObjectProtocol?
+    private var lastInput: TimeInterval = 0
+
+    private func noteInput() {
+        lastInput = ProcessInfo.processInfo.systemUptime
+        guard activity == nil else { return }
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep, reason: "Remote trackpad input")
+        checkIdleLater()
+    }
+
+    private func checkIdleLater() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, let activity = self.activity else { return }
+            if ProcessInfo.processInfo.systemUptime - self.lastInput < 2 {
+                self.checkIdleLater()
+            } else {
+                ProcessInfo.processInfo.endActivity(activity)
+                self.activity = nil
+            }
+        }
+    }
+
     private var inputs = SessionInputs()
     private var lastMove = -Double.infinity
 
@@ -57,6 +92,7 @@ final class EventInjector {
             switch msg {
             case .mv, .btn, .click, .scr:
                 handleMouse(msg)
+                noteInput()
             case .mod(let m, let state): text.hold(m, down: state == .down)
             default: await handleOther(msg)
             }
@@ -123,9 +159,9 @@ final class EventInjector {
     /// Mouse/scroll injection (synchronous; also used by `releaseAll`).
     private func handleMouse(_ msg: Message) {
         switch msg {
-        case let .mv(dx, dy, _):
+        case let .mv(dx, dy, interval):
             guard dx.isFinite, dy.isFinite, abs(dx) <= 2e12, abs(dy) <= 2e12 else { return }
-            let d = math.step(dx: dx, dy: dy)
+            let d = math.step(dx: dx, dy: dy, intervalMs: interval)
             guard d.dx != 0 || d.dy != 0 else { return }
             let base = position ?? cursor
             let p = clamp(CGPoint(x: base.x + Double(d.dx), y: base.y + Double(d.dy)))
@@ -152,13 +188,13 @@ final class EventInjector {
         case let .scr(dx, dy):
             // Scroll direction: verified on device to feel right with the finger-following (same-sign)
             // mapping. wheel1 = vertical, wheel2 = horizontal, pixel units.
-            // Guard finiteness and clamp before converting: Int32(Double) traps on NaN/±Inf/|v|>2^31.
-            func wheel(_ v: Double) -> Int32 {
-                guard v.isFinite else { return 0 }
-                return Int32(max(-100_000, min(100_000, v.rounded())))
-            }
+            // High-rate input can move less than half a pixel in every sample.
+            // Retain fractional movement so precision scrolling still works.
+            guard dx.isFinite, dy.isFinite else { return }
+            let d = scroll.step(dx: max(-100_000, min(100_000, dx)), dy: max(-100_000, min(100_000, dy)))
+            guard d.dx != 0 || d.dy != 0 else { return }
             if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
-                                wheelCount: 2, wheel1: wheel(dy), wheel2: wheel(dx), wheel3: 0) {
+                                wheelCount: 2, wheel1: Int32(d.dy), wheel2: Int32(d.dx), wheel3: 0) {
                 ev.post(tap: .cghidEventTap)
             }
         default:
@@ -184,6 +220,7 @@ final class EventInjector {
 
     func restoreAfterDisconnect() {
         position = nil
+        scroll = PointerMath(accelerationEnabled: false)
         text.restoreInputSourceNow()
     }
 }

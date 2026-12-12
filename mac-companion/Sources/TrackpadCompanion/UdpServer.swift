@@ -22,7 +22,7 @@ final class UdpServer: @unchecked Sendable {
     /// Live per-endpoint connections and their idle-reclaim timers, keyed by connection identity.
     /// Mutated only on `queue`.
     private var connections: [ObjectIdentifier: NWConnection] = [:]
-    private var idleTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private var idleTimers: [ObjectIdentifier: DispatchSourceTimer] = [:]
 
     init(port: UInt16, isValidSid: @escaping @Sendable (String) -> Bool, inject: @escaping @Sendable (String, Message) -> Void) {
         self.port = port
@@ -35,12 +35,19 @@ final class UdpServer: @unchecked Sendable {
             let l = try NWListener(using: .udp, on: NWEndpoint.Port(rawValue: port)!)
             l.newConnectionHandler = { [weak self] conn in
                 guard let self else { return }
-                self.queue.async {
-                    self.connections[ObjectIdentifier(conn)] = conn
-                    conn.start(queue: self.queue)
-                    self.armIdleTimer(for: conn)
-                    self.receive(on: conn)
+                let key = ObjectIdentifier(conn)
+                self.connections[key] = conn
+                conn.start(queue: self.queue)
+                let timer = DispatchSource.makeTimerSource(queue: self.queue)
+                timer.setEventHandler { [weak self] in
+                    guard let self, self.connections[key] != nil else { return }
+                    self.forget(conn)
+                    conn.cancel()
                 }
+                self.idleTimers[key] = timer
+                timer.schedule(deadline: .now() + self.idleTimeout)
+                timer.activate()
+                self.receive(on: conn)
             }
             l.stateUpdateHandler = { st in
                 if case .failed(let e) = st { NSLog("UdpServer: listener failed %@", "\(e)") }
@@ -63,22 +70,6 @@ final class UdpServer: @unchecked Sendable {
         }
     }
 
-    /// Resets the idle-reclaim timer for `conn`; must be called on `queue`.
-    private func armIdleTimer(for conn: NWConnection) {
-        let key = ObjectIdentifier(conn)
-        idleTimers[key]?.cancel()
-        let item = DispatchWorkItem { [weak self] in self?.reap(conn, key: key) }
-        idleTimers[key] = item
-        queue.asyncAfter(deadline: .now() + idleTimeout, execute: item)
-    }
-
-    /// Cancels an idle connection and drops its bookkeeping; must run on `queue`.
-    private func reap(_ conn: NWConnection, key: ObjectIdentifier) {
-        idleTimers.removeValue(forKey: key)
-        connections.removeValue(forKey: key)
-        conn.cancel()
-    }
-
     /// Cancels a connection's timer and bookkeeping without cancelling the connection itself
     /// (already errored/closed); must run on `queue`.
     private func forget(_ conn: NWConnection) {
@@ -91,23 +82,22 @@ final class UdpServer: @unchecked Sendable {
     private func receive(on conn: NWConnection) {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self else { return }
-            self.queue.async {
-                // Once reaped/forgotten this connection's receive chain must not re-arm.
-                guard self.connections[ObjectIdentifier(conn)] != nil else { return }
-                if let data {
-                    self.armIdleTimer(for: conn)
-                    switch UdpGate.classify(data, isValidSid: self.isValidSid) {
-                    case .inject(let sid, let m): self.inject(sid, m)
-                    case .pong: conn.send(content: self.pong, completion: .contentProcessed { _ in })
-                    case .drop: break
-                    }
+            // Network delivers completions on the serial queue passed to start(queue:).
+            let key = ObjectIdentifier(conn)
+            guard let timer = self.idleTimers[key] else { return }
+            if let data {
+                timer.schedule(deadline: .now() + self.idleTimeout)
+                switch UdpGate.classify(data, isValidSid: self.isValidSid) {
+                case .inject(let sid, let m): self.inject(sid, m)
+                case .pong: conn.send(content: self.pong, completion: .contentProcessed { _ in })
+                case .drop: break
                 }
-                if error == nil {
-                    self.receive(on: conn)
-                } else {
-                    self.forget(conn)
-                    conn.cancel()
-                }
+            }
+            if error == nil {
+                self.receive(on: conn)
+            } else {
+                self.forget(conn)
+                conn.cancel()
             }
         }
     }

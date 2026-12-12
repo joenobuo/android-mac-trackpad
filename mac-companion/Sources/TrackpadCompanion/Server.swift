@@ -139,6 +139,9 @@ final class Server: @unchecked Sendable {
     private func registerSid(_ id: String, _ sid: String) { lock.withLock { activeSids[id] = sid } }
 
     @MainActor
+    func refreshScreens() { injector.refreshScreens() }
+
+    @MainActor
     func setAcceleration(_ on: Bool) { injector.setAcceleration(on) }
 
     @MainActor

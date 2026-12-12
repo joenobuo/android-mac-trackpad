@@ -32,4 +32,17 @@ final class PointerMathTests: XCTestCase {
             XCTAssertEqual(mac, mac.lowercased())
         }
     }
+
+    func testSameSpeedAtDifferentReportRatesHasSameGain() {
+        func travel(_ ms: Int64) -> Int {
+            var math = PointerMath()
+            return (0..<(160 / ms)).reduce(0) { total, _ in
+                total + math.step(dx: Double(ms), dy: 0, intervalMs: ms).dx
+            }
+        }
+        XCTAssertEqual(travel(4), travel(8))
+        XCTAssertEqual(travel(16), travel(8))
+        var math = PointerMath()
+        XCTAssertEqual(math.step(dx: 10, dy: 0, intervalMs: 1000).dx, 15)
+    }
 }
