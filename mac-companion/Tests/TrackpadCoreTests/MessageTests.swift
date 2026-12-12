@@ -4,7 +4,7 @@ import XCTest
 final class MessageTests: XCTestCase {
     func testDecodesEveryFixtureAndRoundTrips() throws {
         let names = try Fixtures.allNames()
-        XCTAssertEqual(names.count, 21)
+        XCTAssertEqual(names.count, 25)
         for name in names {
             let data = try Fixtures.load(name)
             let msg = try Message.decode(data)

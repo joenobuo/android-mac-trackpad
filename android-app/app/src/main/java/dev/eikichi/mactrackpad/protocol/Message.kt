@@ -7,22 +7,30 @@ import kotlinx.serialization.json.Json
 @Serializable
 sealed class Message {
     @Serializable @SerialName("hello")
-    data class Hello(val v: Int = 1, val deviceId: String, val name: String, val token: String? = null) : Message()
+    data class Hello(val v: Int = 1, val deviceId: String, val name: String, val token: String? = null, val probe: Boolean? = null) : Message()
 
     @Serializable @SerialName("pairPin") data object PairPin : Message()
 
     @Serializable @SerialName("pair") data class Pair(val pin: String) : Message()
 
     @Serializable @SerialName("paired")
-    data class Paired(val token: String, val macAddr: String, val hostName: String) : Message()
+    data class Paired(val token: String, val macAddr: String, val hostName: String,
+        val udpSid: String? = null, val bleId: String? = null, val ordered: Boolean? = null, val packed: Boolean? = null) : Message()
 
-    @Serializable @SerialName("ready") data class Ready(val hostName: String, val udpSid: String? = null, val bleId: String? = null) : Message()
+    @Serializable @SerialName("ready") data class Ready(val hostName: String, val udpSid: String? = null, val bleId: String? = null, val ordered: Boolean? = null, val packed: Boolean? = null) : Message()
 
     @Serializable @SerialName("err") data class Err(val code: String, val msg: String) : Message()
 
     @Serializable @SerialName("mv") data class Mv(val dx: Float, val dy: Float) : Message()
 
     /** b: "l" | "r", s: "d" | "u" */
+    /** Cumulative displacement within one button interval. Only WebSocket can carry a button. */
+    @Serializable @SerialName("motion")
+    data class Motion(
+        val epoch: Long, val seq: Long, val x: Double, val y: Double,
+        val b: String? = null, val s: String? = null, val n: Int? = null, val ms: Long? = null,
+    ) : Message()
+
     @Serializable @SerialName("btn") data class Btn(val b: String, val s: String) : Message()
 
     @Serializable @SerialName("click") data class Click(val b: String, val n: Int = 1) : Message()

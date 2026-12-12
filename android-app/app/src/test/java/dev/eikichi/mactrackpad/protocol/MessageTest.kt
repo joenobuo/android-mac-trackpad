@@ -12,7 +12,7 @@ class MessageTest {
     @Test
     fun everyFixtureDecodesAndRoundTrips() {
         val files = fixtures.listFiles { f -> f.name.endsWith(".json") }!!.sortedBy { it.name }
-        assertEquals(21, files.size)
+        assertEquals(25, files.size)
         for (f in files) {
             val msg = Wire.decode(f.readText())
             val again = Wire.decode(Wire.encode(msg))

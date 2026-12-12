@@ -53,7 +53,7 @@ public struct SessionStateMachine: Sendable {
         if state == .closed { return [] }
 
         switch (state, input) {
-        case (.awaitingHello, .received(.hello(let v, let deviceId, let name, let token))):
+        case (.awaitingHello, .received(.hello(let v, let deviceId, let name, let token, _))):
             guard v == Self.protocolVersion else { return fail("badVersion", "unsupported protocol version \(v)") }
             if let token {
                 state = .authenticated(deviceId: deviceId) // provisional until authSucceeded

@@ -105,7 +105,7 @@ final class EventInjector {
     /// Mouse/scroll injection (synchronous; also used by `releaseAll`).
     private func handleMouse(_ msg: Message) {
         switch msg {
-        case let .mv(dx, dy):
+        case let .mv(dx, dy, _):
             let d = math.step(dx: dx, dy: dy)
             let base = position ?? cursor
             let p = clamp(CGPoint(x: base.x + Double(d.dx), y: base.y + Double(d.dy)))
