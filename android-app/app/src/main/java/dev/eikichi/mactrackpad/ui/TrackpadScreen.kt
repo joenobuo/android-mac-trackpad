@@ -1,5 +1,9 @@
 package dev.eikichi.mactrackpad.ui
 
+import android.view.MotionEvent
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.pointer.motionEventSpy
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -49,12 +53,13 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TrackpadScreen(
     state: ConnectionState,
     hostName: String,
     sensitivity: Float,
-    onMove: (dx: Float, dy: Float) -> Unit,
+    onMove: (dx: Float, dy: Float, timeMs: Long) -> Unit,
     onSend: (Message) -> Unit,
     suppressTaps: Boolean = false,
     wakeState: WakeState = WakeState.Idle,
@@ -67,6 +72,8 @@ fun TrackpadScreen(
     activeTier: Tier = Tier.WS,
     holdReleaseRequests: Flow<Unit> = emptyFlow(),
 ) {
+    val view = LocalView.current
+    val wifi = rememberPadWifi(state is ConnectionState.Connected && activeTier != Tier.BLE)
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val interpreter = remember {
@@ -107,15 +114,15 @@ fun TrackpadScreen(
         inertiaJob = null
     }
 
-    fun dispatch(actions: List<TrackpadAction>) {
+    fun dispatch(actions: List<TrackpadAction>, timeMs: Long = 0L) {
         for (a in actions) when (a) {
             is TrackpadAction.Move -> {
                 val k = sensitivity / density.density
-                onMove(a.dx * k, a.dy * k)
+                onMove(a.dx * k, a.dy * k, timeMs)
             }
             is TrackpadAction.Click -> {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onSend(Message.Click(a.button, a.count))
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
             is TrackpadAction.Scroll -> {
                 // A live scroll (new touch) overrides any decaying fling.
@@ -125,8 +132,8 @@ fun TrackpadScreen(
                 onSend(Message.Scr(a.dx * k * s, a.dy * k * s))
             }
             is TrackpadAction.ButtonDown -> {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onSend(Message.Btn(a.button, "d"))
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
             is TrackpadAction.ButtonUp -> onSend(Message.Btn(a.button, "u"))
             is TrackpadAction.Zoom -> {
@@ -175,12 +182,20 @@ fun TrackpadScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp)
                 .padSurface()
+                .motionEventSpy { event ->
+                    if (!railOpen && state is ConnectionState.Connected) {
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                            view.requestUnbufferedDispatch(event)
+                        }
+                        wifi.touch()
+                    }
+                }
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         try {
                             while (true) {
                                 val ev = awaitPointerEvent()
-                                val t = System.currentTimeMillis()
+                                val t = ev.changes.first().uptimeMillis
                                 val actions = mutableListOf<TrackpadAction>()
                                 for (c in ev.changes) {
                                     val id = c.id.value.toInt()
@@ -199,7 +214,7 @@ fun TrackpadScreen(
                                     }
                                     c.consume()
                                 }
-                                dispatch(actions)
+                                dispatch(actions, t)
                             }
                         } finally {
                             interpreter.onCancel()

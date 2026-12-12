@@ -66,6 +66,43 @@ class ConnectionSessionTest {
         }
     }
 
+    @Test fun pairedStartsBleAndClickClosesThePendingMoveEvenWhenWsBackedUp() = runTest {
+        val h = Harness(this)
+        assertEquals("tok", h.store.pairing.value?.token)
+        val link = h.links.single()
+        assertEquals("abc", link.sid)
+        assertEquals("12345678", link.bleId)
+        link.ready(); runCurrent()
+        advanceTimeBy(24); link.pong(); runCurrent()
+        assertEquals(Tier.BLE, h.cm.activeTier.value)
+        assertEquals(24L, h.cm.diagnostics.value.stats[Tier.BLE]?.rttMs)
+        h.cm.move(2f, 3f)
+        advanceTimeBy(20)
+        assertEquals(listOf(Message.Motion(0, 1, 2.0, 3.0)), link.samples)
+        h.cm.setBleEnabled(false)
+        h.socket.queued = 90
+        h.cm.move(1f, 4f)
+        h.cm.send(Message.Click("l", 1))
+        h.cm.send(Message.Btn("l", "d"))
+        h.cm.move(3f, 5f)
+        h.cm.send(Message.Btn("l", "u"))
+        h.cm.move(9f, 1f)
+        advanceTimeBy(30)
+        assertEquals(listOf(
+            Message.Motion(0, 2, 3.0, 7.0, "l", n = 1),
+            Message.Motion(1, 1, 0.0, 0.0, "l", "d"),
+            Message.Motion(2, 1, 3.0, 5.0, "l", "u"),
+        ), h.socket.sent)
+        h.socket.queued = 0
+        advanceTimeBy(20)
+        assertEquals(Message.Motion(3, 1, 9.0, 1.0), h.socket.sent.last())
+        assertEquals(2, h.cm.diagnostics.value.switches)
+        assertTrue(h.cm.diagnostics.value.lastReason!!.contains("オフ"))
+        h.cm.disconnect(); runCurrent()
+        assertEquals(ConnectionDiagnostics(), h.cm.diagnostics.value)
+        h.cm.shutdown()
+    }
+
     @Test fun sameSessionStaleCallbacksCannotAffectNewAttempt() = runTest {
         val h = Harness(this)
         val old = h.links.single()
@@ -127,5 +164,64 @@ class ConnectionSessionTest {
         assertEquals(PingStats(null, 1, 2), window.snapshot())
         repeat(20) { window.ping(3000); window.pong(3012) }
         assertEquals(PingStats(12, 0, 20), window.snapshot())
+    }
+
+    @Test fun legacyMacGetsMoveBeforeClick() {
+        val messages = mutableListOf<Message>()
+        val sender = PointerSender(false) { messages += it }
+        sender.button(Message.Click("r"), 3f to 2f)
+        assertEquals(listOf(Message.Mv(3f, 2f), Message.Click("r")), messages)
+    }
+
+    @Test fun bleKeepsTheLatestSnapshotEvenIfAnEarlierWriteFails() {
+        val s = OutgoingSlots()
+        val a = Message.Motion(0, 1, 2.0, 3.0)
+        val b = Message.Motion(1, 1, 7.0, 4.0)
+        s.offerMotion(a)
+        val first = s.take()!!
+        s.offerMotion(b)
+        s.restore(first)
+        assertEquals(b, s.take()!!.motion)
+        assertEquals(b, Wire.decode(UdpCodec.motion("abc", b).decodeToString()))
+        assertThrows(IllegalArgumentException::class.java) { UdpCodec.motion("abc", b.copy(b = "l", s = "d")) }
+    }
+
+    @Test fun firstMoveIsImmediateAndOnlyTheBurstTailWaits() = runTest {
+        val h = Harness(this)
+        h.cm.move(1f, 2f, 100)
+        h.cm.move(3f, 4f, 101)
+        h.cm.move(1f, 2f, 102)
+        runCurrent()
+        assertEquals(listOf(Message.Motion(0, 1, 1.0, 2.0, ms = 100)), h.socket.sent)
+        advanceTimeBy(8); runCurrent()
+        assertEquals(Message.Motion(0, 2, 5.0, 8.0, ms = 102), h.socket.sent.last())
+        val link = h.links.single()
+        link.ready(); runCurrent()
+        link.pong(); runCurrent()
+        advanceTimeBy(50)
+        h.cm.move(1f, 0f, 158)
+        h.cm.move(2f, 0f, 159)
+        runCurrent()
+        assertEquals(listOf(Message.Motion(0, 3, 6.0, 8.0, ms = 158)), link.samples)
+        advanceTimeBy(4); runCurrent()
+        assertEquals(Message.Motion(0, 4, 8.0, 8.0, ms = 159), link.samples.last())
+        h.cm.shutdown()
+    }
+
+    @Test fun pendingBurstIsIncludedInButtonAndNeverReplayedAfterDisconnect() = runTest {
+        val h = Harness(this)
+        h.cm.move(1f, 0f, 100)
+        h.cm.move(2f, 0f, 101)
+        h.cm.send(Message.Click("l"))
+        h.cm.move(5f, 0f, 102)
+        h.cm.move(9f, 0f, 103)
+        h.cm.disconnect()
+        advanceTimeBy(100)
+        assertEquals(listOf(
+            Message.Motion(0, 1, 1.0, 0.0, ms = 100),
+            Message.Motion(0, 2, 3.0, 0.0, b = "l", n = 1, ms = 101),
+            Message.Motion(1, 1, 5.0, 0.0, ms = 102),
+        ), h.socket.sent)
+        h.cm.shutdown()
     }
 }

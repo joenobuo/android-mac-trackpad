@@ -38,11 +38,13 @@ sealed interface ConnectionState {
     data class Connected(val hostName: String) : ConnectionState
 }
 
-/** Accumulates cursor deltas between flushes so the wire sees at most one `mv` per tick. */
+/** Accumulates deltas during bursts and transport back-pressure. */
 class MoveCoalescer {
     private var dx = 0f
     private var dy = 0f
     private var dirty = false
+
+    val pending: Boolean get() = dirty
 
     @Synchronized fun add(x: Float, y: Float) { dx += x; dy += y; dirty = true }
 
@@ -78,11 +80,9 @@ private class TunedSocketFactory : SocketFactory() {
 
 /**
  * Owns the WebSocket to the Mac. Every piece of mutable state below is confined to [conn], a
- * single-threaded dispatcher: OkHttp callbacks, public entry points and the flush/ping loops all
- * hop onto it before touching anything, so there is exactly one mutation context. The only
- * exception is [coalescer], which is internally `@Synchronized` and fed straight from the UI by
- * [move]; [scrCoalescer] is only ever touched on [conn] (via [send]) and shares the type for
- * convenience.
+ * single-threaded dispatcher: OkHttp callbacks, public entry points and the flush and ping timers all
+ * hop onto it before touching anything. In particular, move and button events share
+ * the same FIFO, so a flush cannot pull a later move ahead of a button.
  */
 class ConnectionManager(
     private val scope: CoroutineScope,
@@ -97,13 +97,16 @@ class ConnectionManager(
     /** Owned (and closed by [shutdown]) only when the caller did not inject a dispatcher. */
     private val ownsDispatcher = injectedConn == null
     private val conn: CoroutineDispatcher = injectedConn
-        ?: Executors.newSingleThreadExecutor { r -> Thread(r, "mactrackpad-conn") }.asCoroutineDispatcher()
+        ?: Executors.newSingleThreadExecutor { r -> Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND)
+            r.run()
+        }, "mactrackpad-conn") }.asCoroutineDispatcher()
 
     companion object {
         private const val TAG = "Conn"
-        const val FLUSH_MS = 8L
-        /** Flush period while `mv` rides the WebSocket. Fewer, larger frames stall less on a lossy TCP link. */
-        const val WS_FLUSH_MS = 16L
+        // Minimum spacing during a burst. The first event after idle never waits.
+        const val FAST_GAP_MS = 4L
+        const val WS_GAP_MS = 8L
         const val PING_MS = 5000L
         /** Errors that mean retrying cannot help; never auto-reconnect after these. */
         private val FATAL_CODES = setOf("badToken", "badVersion", "protocol")
@@ -123,8 +126,12 @@ class ConnectionManager(
     private var target: Triple<String, Int, String?>? = null   // host, port, token
     private var reconnectJob: Job? = null
     private var flushJob: Job? = null
+    private var lastFlushMs = -100L
+    private var sampleTime: Long? = null
+    private var packed = false
     private var pingJob: Job? = null
     private var missedPongs = 0
+    private var pointer = PointerSender(false, ::sendWs)
     private val _diagnostics = MutableStateFlow(ConnectionDiagnostics())
     val diagnostics: StateFlow<ConnectionDiagnostics> = _diagnostics
     private var windows = Tier.entries.associateWith { PingWindow() }
@@ -274,9 +281,9 @@ class ConnectionManager(
                 repo.save(Pairing(host, port, msg.token, msg.macAddr, msg.hostName))
                 if (current !== socket) return
                 target = Triple(host, port, msg.token)
-                onReady(msg.hostName, msg.udpSid, msg.bleId)
+                onReady(msg.hostName, msg.udpSid, msg.bleId, msg.ordered == true, msg.packed == true)
             }
-            is Message.Ready -> onReady(msg.hostName, msg.udpSid, msg.bleId)
+            is Message.Ready -> onReady(msg.hostName, msg.udpSid, msg.bleId, msg.ordered == true, msg.packed == true)
             is Message.Err -> {
                 // badToken: the stored pairing is worthless, drop it. badVersion / protocol: retrying
                 // cannot help, so stop reconnecting but keep the pairing for a later app version.
@@ -309,14 +316,16 @@ class ConnectionManager(
     @VisibleForTesting
     internal fun debugReady(hostName: String, udpSid: String?, bleId: String?) {
         scope.launch(conn) {
-            onReady(hostName, udpSid, bleId)
+            onReady(hostName, udpSid, bleId, false)
         }
     }
 
-    private fun onReady(hostName: String, sid: String?, bluetoothId: String?) {
+    private fun onReady(hostName: String, sid: String?, bluetoothId: String?, ordered: Boolean, packed: Boolean = false) {
         if (shuttingDown) return
         udpSid = sid
         bleId = bluetoothId
+        pointer = PointerSender(ordered, ::sendWs)
+        this.packed = packed && ordered
         policy.onSuccess()
         missedPongs = 0
         windows = Tier.entries.associateWith { PingWindow() }
@@ -325,37 +334,9 @@ class ConnectionManager(
         coalescer.drain(); scrCoalescer.drain()
         _state.value = ConnectionState.Connected(hostName)
         flushJob?.cancel()
-        flushJob = scope.launch(conn) {
-            // WebSocket path: only hand OkHttp a frame when its send queue is empty, otherwise the
-            // deltas keep summing in the coalescer (see MoveFlusher). Both mv and scr are
-            // back-pressured this way so neither replays stale motion once the queue clears.
-            val wsFlusher = MoveFlusher(
-                coalescer,
-                // Fail open: with no socket this loop is already being cancelled by closed() on
-                // the same dispatcher, so treating "no socket" as "queue empty" drops at most one
-                // stale delta rather than hoarding it for replay after reconnect.
-                queuedBytes = { socket?.queueSize() ?: 0L },
-            ) { dx, dy -> socket?.send(Wire.encode(Message.Mv(dx, dy))) }
-            val wsScrFlusher = MoveFlusher(
-                scrCoalescer,
-                queuedBytes = { socket?.queueSize() ?: 0L },
-            ) { dx, dy -> socket?.send(Wire.encode(Message.Scr(dx, dy))) }
-            while (isActive) {
-                delay(if (activeTransport() != null) FLUSH_MS else WS_FLUSH_MS)
-                // Re-read after the delay: the tier may have been torn down while we slept, and
-                // the delta must not be drained into a dead channel.
-                val t = activeTransport()
-                if (t != null) {
-                    coalescer.drain()?.let { (dx, dy) -> t.sendMv(dx, dy) }
-                    // A scroll delta may have been parked in scrCoalescer while we were on the
-                    // WebSocket; don't strand it now that a fast tier is back.
-                    scrCoalescer.drain()?.let { (dx, dy) -> t.sendScr(dx, dy) }
-                } else {
-                    wsFlusher.flush()
-                    wsScrFlusher.flush()
-                }
-            }
-        }
+        flushJob = null
+        sampleTime = null
+        lastFlushMs = -100L
         pingJob?.cancel()
         pingJob = scope.launch(conn) {
             while (isActive) {
@@ -413,6 +394,7 @@ class ConnectionManager(
         val sid = udpSid
         val (host, port, _) = target ?: return
         if (udpEnabled && sid != null) {
+            val usePacked = packed
             udpJob = scope.launch(conn) {
                 var ch: UdpChannel? = null
                 // Identity anchor for the stale-pong guard below: unlike [ch] (nulled once adopted,
@@ -424,7 +406,7 @@ class ConnectionManager(
                 try {
                     withContext(Dispatchers.IO + NonCancellable) {
                         ch = runCatching {
-                            UdpChannel(host, port, sid, scope) {
+                            UdpChannel(host, port, sid, scope, usePacked) {
                                 scope.launch(conn) {
                                     val me = holder[0]
                                     if (me != null && udp === me) {
@@ -530,7 +512,7 @@ class ConnectionManager(
             ble = link
             if (!current()) { ble = null; link.close(); return@launch }
             try {
-                link.start(packed = false)
+                link.start(packed)
             } catch (_: SecurityException) {
                 stopBle("Bluetooth の権限なし")
                 bleStatus = "権限なし"
@@ -628,17 +610,68 @@ class ConnectionManager(
         scope.launch(conn) { socket?.send(Wire.encode(Message.Pair(pin))) }
     }
 
-    fun move(dx: Float, dy: Float) { if (_state.value is ConnectionState.Connected) coalescer.add(dx, dy) }
+    fun move(dx: Float, dy: Float, eventTimeMs: Long? = null) = enqueueInput {
+        coalescer.add(dx, dy)
+        sampleTime = eventTimeMs
+        flushInput()
+    }
 
-    fun send(m: Message) {
-        if (_state.value !is ConnectionState.Connected) return
-        scope.launch(conn) {
-            if (m is Message.Scr) {
-                val t = activeTransport()
-                if (t != null) t.sendScr(m.dx, m.dy) else scrCoalescer.add(m.dx, m.dy)
+    private val wsMoves = MoveFlusher(coalescer, { socket?.queueSize() ?: 0L }) { dx, dy ->
+        pointer.move(dx, dy, null, sampleTime)
+    }
+    private val wsScroll = MoveFlusher(scrCoalescer, { socket?.queueSize() ?: 0L }) { dx, dy ->
+        sendWs(Message.Scr(dx, dy))
+    }
+
+    /** Send immediately when possible. Only a burst or a backed-up WS needs a timer.
+     * Retry on the current tier so a switch never leaves a pending delta behind. */
+    private fun flushInput() {
+        if (!coalescer.pending && !scrCoalescer.pending) return
+        val fast = activeTransport()
+        val gap = if (fast != null) FAST_GAP_MS else WS_GAP_MS
+        val now = clock()
+        val remaining = gap - (now - lastFlushMs)
+        if (remaining <= 0) {
+            if (fast != null) {
+                coalescer.drain()?.let { (x, y) ->
+                    pointer.move(x, y, fast, sampleTime)
+                }
+                scrCoalescer.drain()?.let { (x, y) -> fast.sendScr(x, y) }
             } else {
-                socket?.send(Wire.encode(m))
+                wsMoves.flush()
+                wsScroll.flush()
             }
+            lastFlushMs = now
+            if (!coalescer.pending && !scrCoalescer.pending) return
+        }
+        if (flushJob != null) return
+        val session = _state.value
+        flushJob = scope.launch(conn) {
+            delay(if (remaining > 0) remaining else gap)
+            flushJob = null
+            if (!shuttingDown && _state.value === session) flushInput()
+        }
+    }
+
+    private fun enqueueInput(action: () -> Unit) {
+        val session = _state.value as? ConnectionState.Connected ?: return
+        scope.launch(conn) {
+            if (_state.value === session && !shuttingDown) action()
+        }
+    }
+
+    fun send(m: Message) = enqueueInput {
+        when (m) {
+            is Message.Scr -> {
+                scrCoalescer.add(m.dx, m.dy)
+                flushInput()
+            }
+            is Message.Btn, is Message.Click -> {
+                pointer.button(m, coalescer.drain(), sampleTime)
+                sampleTime = null
+                lastFlushMs = -100L
+            }
+            else -> sendWs(m)
         }
     }
 
