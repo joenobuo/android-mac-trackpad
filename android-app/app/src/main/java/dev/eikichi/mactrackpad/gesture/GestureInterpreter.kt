@@ -251,6 +251,7 @@ class GestureInterpreter(
     }
 
     fun onCancel(): List<TrackpadAction> {
+        lastTapUpTime = Long.MIN_VALUE
         val out = if (dragging) listOf(TrackpadAction.ButtonUp("l")) else emptyList()
         reset()
         return out

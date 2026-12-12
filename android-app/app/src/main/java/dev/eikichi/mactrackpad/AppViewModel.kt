@@ -137,7 +137,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         networkMonitor.start()
         // A live connection makes any pending auto-connect wait obsolete.
         viewModelScope.launch {
-            connection.state.collect { if (it is ConnectionState.Connected) autoConnectJob?.cancel() }
+            connection.state.collect {
+                if (it is ConnectionState.Connected) autoConnectJob?.cancel()
+                else onVolumeFocusLost()
+            }
         }
         viewModelScope.launch {
             settings.collect {

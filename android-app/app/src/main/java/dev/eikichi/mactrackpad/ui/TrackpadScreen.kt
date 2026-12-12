@@ -105,8 +105,6 @@ fun TrackpadScreen(
 
     // Safety hooks: keyboard toggled, disconnected, or window focus lost → nothing stays held on the Mac.
     LaunchedEffect(keyboardOpen) { releaseHolds() }
-    LaunchedEffect(state) { if (state !is ConnectionState.Connected) { releaseHolds(); railOpen = false } }
-    LaunchedEffect(holdReleaseRequests) { holdReleaseRequests.collect { releaseHolds() } }
 
     fun stopInertia() {
         inertia.stop()
@@ -155,6 +153,17 @@ fun TrackpadScreen(
         }
     }
 
+    fun cancelInput() {
+        stopInertia()
+        dispatch(interpreter.onCancel())
+        releaseHolds()
+    }
+
+    LaunchedEffect(state) {
+        if (state !is ConnectionState.Connected) { cancelInput(); railOpen = false }
+    }
+    LaunchedEffect(holdReleaseRequests) { holdReleaseRequests.collect { cancelInput() } }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -174,7 +183,7 @@ fun TrackpadScreen(
             railHeld = heldAny,
             // Closing the rail from the bar must not leave a modifier held on the Mac.
             onToggleRail = { if (railOpen) { releaseHolds(); railOpen = false } else railOpen = true },
-            onOpenSettings = { releaseHolds(); railOpen = false; onOpenSettings() },
+            onOpenSettings = { cancelInput(); railOpen = false; onOpenSettings() },
         )
         Box(
             Modifier
@@ -190,11 +199,17 @@ fun TrackpadScreen(
                         wifi.touch()
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(state, sensitivity, scrollInvert) {
                     awaitPointerEventScope {
                         try {
                             while (true) {
                                 val ev = awaitPointerEvent()
+                                // Compose can report ACTION_CANCEL as consumed ups.
+                                if (ev.changes.any { it.previousPressed && !it.pressed && it.isConsumed }) {
+                                    stopInertia()
+                                    dispatch(interpreter.onCancel())
+                                    continue
+                                }
                                 val t = ev.changes.first().uptimeMillis
                                 val actions = mutableListOf<TrackpadAction>()
                                 for (c in ev.changes) {
@@ -217,7 +232,8 @@ fun TrackpadScreen(
                                 dispatch(actions, t)
                             }
                         } finally {
-                            interpreter.onCancel()
+                            stopInertia()
+                            dispatch(interpreter.onCancel())
                         }
                     }
                 }
