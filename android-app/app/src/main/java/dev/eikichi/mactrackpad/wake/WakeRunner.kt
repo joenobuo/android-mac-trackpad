@@ -2,6 +2,7 @@ package dev.eikichi.mactrackpad.wake
 
 import android.content.Context
 import android.util.Log
+import dev.eikichi.mactrackpad.net.ConnectionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +27,12 @@ object WakeRunner {
     val state: StateFlow<WakeState> = _state.asStateFlow()
     private var resetJob: Job? = null
 
+    // Only the current activity's manager is registered. The tile can also run
+    // without an activity, in which case Waker does the authenticated probe.
+    private var live: ConnectionManager? = null
+    fun attach(manager: ConnectionManager) { live = manager }
+    fun detach(manager: ConnectionManager) { if (live === manager) live = null }
+
     /** Starts a wake unless one is already Working. Returns false if ignored. */
     fun start(context: Context): Boolean {
         if (_state.value is WakeState.Working) return false
@@ -34,7 +41,8 @@ object WakeRunner {
         val app = context.applicationContext
         scope.launch {
             val r = runCatching {
-                Waker(app).wake { ms -> _state.value = WakeState.Working((ms / 1000).toInt()) }
+                if (live?.wakeIfConnected() == true) WakeResult.Success
+                else Waker(app).wake { ms -> _state.value = WakeState.Working((ms / 1000).toInt()) }
             }.getOrElse {
                 Log.w("Wake", "wake failed", it)
                 WakeResult.Failed(WakeController.FAIL_MESSAGE)

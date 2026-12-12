@@ -5,6 +5,8 @@ import androidx.annotation.VisibleForTesting
 import dev.eikichi.mactrackpad.BuildConfig
 import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.protocol.Wire
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -131,6 +133,9 @@ class ConnectionManager(
     private var packed = false
     private var pingJob: Job? = null
     private var missedPongs = 0
+    // The Mac answers WS pings in FIFO order. A wake check follows wakeDisplay, so
+    // a reply to an older, outstanding heartbeat cannot acknowledge the wake.
+    private val wsPings = ArrayDeque<CompletableDeferred<Boolean>?>()
     private var pointer = PointerSender(false, ::sendWs)
     private val _diagnostics = MutableStateFlow(ConnectionDiagnostics())
     val diagnostics: StateFlow<ConnectionDiagnostics> = _diagnostics
@@ -299,9 +304,13 @@ class ConnectionManager(
             }
             is Message.Ping -> socket?.send(Wire.encode(Message.Pong))
             is Message.Pong -> {
-                missedPongs = 0
-                windows.getValue(Tier.WS).pong(clock())
-                refreshDiagnostics()
+                if (wsPings.isEmpty()) return
+                val wake = wsPings.removeFirst()
+                if (wake == null) {
+                    missedPongs = 0
+                    windows.getValue(Tier.WS).pong(clock())
+                    refreshDiagnostics()
+                } else wake.complete(true)
             }
             else -> {}
         }
@@ -345,6 +354,7 @@ class ConnectionManager(
                 // each ping and reset by any `pong`, so it leads the misses by one: tick 1 sends
                 // the first ping, tick 2 sends with 1 unanswered, tick 3 sees 3 with 2 unanswered.
                 if (++missedPongs > 2) { socket?.cancel(); return@launch }
+                wsPings.addLast(null)
                 windows.getValue(Tier.WS).ping(clock())
                 sendWs(Message.Ping)
                 refreshDiagnostics()
@@ -532,6 +542,8 @@ class ConnectionManager(
         stopBle("切断")
         bleId = null; bleAttempt = 0
         ladder.reset(); setTier(Tier.WS, "切断")
+        wsPings.forEach { it?.complete(false) }
+        wsPings.clear()
         _diagnostics.value = ConnectionDiagnostics()
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
         if (!userDisconnected && target?.third != null) scheduleReconnect()
@@ -675,9 +687,31 @@ class ConnectionManager(
         }
     }
 
+    /** Reuse the authenticated socket, falling back to WoL if it has gone silent. */
+    suspend fun wakeIfConnected(): Boolean = withContext(conn) {
+        val ws = socket ?: return@withContext false
+        if (_state.value !is ConnectionState.Connected || shuttingDown) return@withContext false
+        val reply = CompletableDeferred<Boolean>()
+        if (!ws.send(Wire.encode(Message.WakeDisplay)) || !ws.send(Wire.encode(Message.Ping))) {
+            return@withContext false
+        }
+        wsPings.addLast(reply)
+        withTimeoutOrNull(1500) { reply.await() } ?: false
+    }
+
+    /** A successful probe may race the regular reconnect or a live session. */
+    fun reconnectAfterWake(pairing: Pairing) {
+        scope.launch(conn) {
+            if (shuttingDown || userDisconnected || _state.value !is ConnectionState.Disconnected) return@launch
+            reconnectJob?.cancel()
+            target = Triple(pairing.host, pairing.port, pairing.token)
+            open()
+        }
+    }
+
     /** viewModelScope has already been cancelled in onCleared. Queue a final,
      * non-suspending cleanup directly on the owner dispatcher, so pending BLE
-     * attempts and the WS carrying held input are all closed. */
+     * attempts, wake waiters, and the WS carrying held input are all closed. */
     fun shutdown() {
         if (shuttingDown) return
         shuttingDown = true

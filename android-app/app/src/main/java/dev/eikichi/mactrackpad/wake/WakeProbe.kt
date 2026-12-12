@@ -34,7 +34,7 @@ class WakeProbe(private val repo: PairingRepository, private val deviceName: Str
                     }
                     val ws = client.newWebSocket(Request.Builder().url("ws://$host:$port/").build(), object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
-                            webSocket.send(Wire.encode(Message.Hello(deviceId = id, name = deviceName, token = token)))
+                            webSocket.send(Wire.encode(Message.Hello(deviceId = id, name = deviceName, token = token, probe = true)))
                         }
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             when (val msg = runCatching { Wire.decode(text) }.getOrNull()) {

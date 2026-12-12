@@ -133,6 +133,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        WakeRunner.attach(connection)
         networkMonitor.start()
         // A live connection makes any pending auto-connect wait obsolete.
         viewModelScope.launch {
@@ -154,7 +155,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             WakeRunner.state.collect {
                 if (it is WakeState.Success) {
                     // Host may have been updated by rediscovery: re-read the stored pairing.
-                    repo.pairing.first()?.let { p -> connection.connect(p.host, p.port, p.token) }
+                    repo.pairing.first()?.let(connection::reconnectAfterWake)
                 }
             }
         }
@@ -168,6 +169,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         discovery.stop()
+        WakeRunner.detach(connection)
         connection.shutdown()
         networkMonitor.stop()
     }

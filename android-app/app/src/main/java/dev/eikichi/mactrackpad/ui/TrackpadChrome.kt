@@ -68,7 +68,7 @@ fun TrackpadTopBar(
     val connected = state is ConnectionState.Connected
     val (dot, label) = when {
         wakeState is WakeState.Working -> MaterialTheme.colorScheme.tertiary to "起こしています… ${wakeState.elapsedSec}s"
-        wakeState is WakeState.Success -> MaterialTheme.colorScheme.tertiary to "起きました · 接続中…"
+        wakeState is WakeState.Success && !connected -> MaterialTheme.colorScheme.tertiary to "起きました · 接続中…"
         wakeState is WakeState.Failed -> MaterialTheme.colorScheme.error to wakeState.message
         connected -> Color(0xFF2E9E5B) to hostName
         state is ConnectionState.Connecting -> MaterialTheme.colorScheme.outline to "接続中…"

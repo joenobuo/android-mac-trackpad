@@ -5,6 +5,10 @@ import dev.eikichi.mactrackpad.protocol.Wire
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -16,6 +20,9 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.junit.Assert.*
 import org.junit.Test
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConnectionSessionTest {
@@ -66,6 +73,38 @@ class ConnectionSessionTest {
         }
     }
 
+    @Test fun firstPairingAdoptsUdpWithoutReconnecting() = runBlocking {
+        val sid = "0123456789abcdef0123456789abcdef"
+        val ws = Socket()
+        val cm = ConnectionManager(this, FakePairingStore(), "phone", webSocketFactory = ws,
+            clock = { System.nanoTime() / 1_000_000L })
+        val loopback = InetAddress.getByName("127.0.0.1")
+        try {
+            DatagramSocket(0, loopback).use { server ->
+                server.soTimeout = 4000
+                cm.connect("127.0.0.1", server.localPort, null)
+                // Wait for listener installation on the connection dispatcher.
+                withTimeout(4000) { cm.state.first { it is ConnectionState.Connecting } }
+                assertFalse(cm.wakeIfConnected())
+                ws.receive(Message.Paired("tok", "aa:bb", "Mac", sid, "12345678", true))
+                val packet = DatagramPacket(ByteArray(256), 256)
+                server.receive(packet)
+                assertArrayEquals(UdpCodec.ping(sid), packet.data.copyOf(packet.length))
+                val pong = Wire.encode(Message.Pong).toByteArray()
+                server.send(DatagramPacket(pong, pong.size, packet.socketAddress))
+                withTimeout(4000) { cm.diagnostics.first { it.active == Tier.UDP } }
+                cm.move(2f, -1f)
+                packet.length = packet.data.size
+                server.receive(packet)
+                val motion = Message.Motion(0, 1, 2.0, -1.0)
+                assertEquals(motion, Wire.decode(String(packet.data, 0, packet.length)))
+                assertEquals(1, ws.opens)
+            }
+        } finally {
+            cm.shutdown()
+        }
+    }
+
     @Test fun pairedStartsBleAndClickClosesThePendingMoveEvenWhenWsBackedUp() = runTest {
         val h = Harness(this)
         assertEquals("tok", h.store.pairing.value?.token)
@@ -100,6 +139,36 @@ class ConnectionSessionTest {
         assertTrue(h.cm.diagnostics.value.lastReason!!.contains("オフ"))
         h.cm.disconnect(); runCurrent()
         assertEquals(ConnectionDiagnostics(), h.cm.diagnostics.value)
+        h.cm.shutdown()
+    }
+
+    @Test fun wakeWaitsForItsOwnPongAndDoesNotReplaceALiveSocket() = runTest {
+        val h = Harness(this)
+        advanceTimeBy(5001)
+        val result = async { h.cm.wakeIfConnected() }
+        runCurrent()
+        assertEquals(listOf(Message.Ping, Message.WakeDisplay, Message.Ping), h.socket.sent)
+        advanceTimeBy(30)
+        h.socket.receive(Message.Pong); runCurrent()
+        assertFalse(result.isCompleted)
+        assertEquals(31L, h.cm.diagnostics.value.stats[Tier.WS]?.rttMs)
+        h.socket.receive(Message.Pong); runCurrent()
+        assertTrue(result.await())
+        h.cm.reconnectAfterWake(h.store.pairing.value!!); runCurrent()
+        assertEquals(1, h.socket.opens)
+        assertEquals(0, h.socket.cancellations)
+        h.cm.shutdown()
+    }
+
+    @Test fun silentWakeFallsBackAndDisconnectUnblocksWait() = runTest {
+        val h = Harness(this)
+        assertFalse(h.cm.wakeIfConnected())
+        val second = async { h.cm.wakeIfConnected() }
+        runCurrent()
+        h.cm.disconnect(); runCurrent()
+        assertTrue(second.isCompleted)
+        assertFalse(second.await())
+        assertFalse(h.cm.wakeIfConnected())
         h.cm.shutdown()
     }
 
