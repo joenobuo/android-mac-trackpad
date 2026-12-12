@@ -489,7 +489,7 @@ class ConnectionManager(
                 return@launch
             }
             holder[0] = channel
-            channel.start()
+            channel.start(packed = false)
         }
     }
 

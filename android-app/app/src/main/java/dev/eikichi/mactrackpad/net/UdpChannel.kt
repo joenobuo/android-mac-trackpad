@@ -1,5 +1,7 @@
 package dev.eikichi.mactrackpad.net
 
+import dev.eikichi.mactrackpad.protocol.Message
+
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,10 +22,12 @@ class UdpChannel(
     private val port: Int,
     private val sid: String,
     scope: CoroutineScope,
+    packed: Boolean = false,
     onPong: () -> Unit,
 ) : MoveTransport {
     companion object { private const val TAG = "Udp" }
     private val addr: InetAddress = InetAddress.getByName(host)
+    private val codec = FastCodec.create(sid, packed)
     private val socket = DatagramSocket()
 
     init {
@@ -53,6 +57,13 @@ class UdpChannel(
         }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
     }
 
+    override fun sendMotion(sample: Message.Motion) {
+        runCatching {
+            val b = codec?.motion(sample) ?: UdpCodec.motion(sid, sample)
+            socket.send(DatagramPacket(b, b.size, addr, port))
+        }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
+    }
+
     override fun sendMv(dx: Float, dy: Float) {
         runCatching {
             val b = UdpCodec.mv(sid, dx, dy)
@@ -62,7 +73,7 @@ class UdpChannel(
 
     override fun sendScr(dx: Float, dy: Float) {
         runCatching {
-            val b = UdpCodec.scr(sid, dx, dy)
+            val b = codec?.scroll(dx, dy) ?: UdpCodec.scr(sid, dx, dy)
             socket.send(DatagramPacket(b, b.size, addr, port))
         }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
     }

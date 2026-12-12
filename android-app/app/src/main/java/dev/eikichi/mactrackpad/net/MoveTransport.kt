@@ -1,5 +1,7 @@
 package dev.eikichi.mactrackpad.net
 
+import dev.eikichi.mactrackpad.protocol.Message
+
 import java.io.Closeable
 
 /**
@@ -9,6 +11,7 @@ import java.io.Closeable
  * [onActiveChanged] lets a tier tune itself (BLE raises its connection priority).
  */
 interface MoveTransport : Closeable {
+    fun sendMotion(sample: Message.Motion)
     fun sendMv(dx: Float, dy: Float)
     fun sendScr(dx: Float, dy: Float)
     fun sendPing()
@@ -24,5 +27,5 @@ interface MoveTransport : Closeable {
  */
 interface BleLink : MoveTransport {
     /** Begins scanning and connecting. Returns immediately; the outcome arrives by callback. */
-    fun start()
+    fun start(packed: Boolean)
 }

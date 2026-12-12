@@ -1,5 +1,7 @@
 package dev.eikichi.mactrackpad.net
 
+import dev.eikichi.mactrackpad.protocol.Message
+
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
@@ -82,6 +84,7 @@ class BleChannel(
     /** Set once by whichever of lost()/close() comes first; the other becomes a no-op. */
     private var teardownRequested = false
     private var ready = false
+    @Volatile private var payloadLimit = 0
     private var closed = false
     private val slots = OutgoingSlots()
     /** Our own looper for stack calls that must not run on the owner's dispatcher (see class doc). */
@@ -93,8 +96,12 @@ class BleChannel(
         handler = Handler(thread.looper)
     }
 
+    private var codec: FastCodec? = null
+    private var drainScheduled = false
+
     /** Scans for the Mac and connects. Calls [onReady] once notifications are enabled, or [onLost]. */
-    override fun start() {
+    override fun start(packed: Boolean) {
+        codec = FastCodec.create(sid, packed)
         val adapter = manager.adapter
         val s = adapter?.bluetoothLeScanner
         if (adapter == null || !adapter.isEnabled || s == null) { lost("bluetooth off"); return }
@@ -158,7 +165,7 @@ class BleChannel(
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                g.requestMtu(MTU)
+                if (!g.requestMtu(MTU)) lost("MTU request rejected")
                 return
             }
             // A peripheral dropped after an ident mismatch reports that disconnect here: it is the
@@ -168,9 +175,15 @@ class BleChannel(
             lost("disconnected status=$status")
         }
 
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) { g.discoverServices() }
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            payloadLimit = mtu - 3 // ATT write command header
+            if (status != BluetoothGatt.GATT_SUCCESS || !g.discoverServices()) {
+                lost("MTU or service discovery failed ($mtu, $status)")
+            }
+        }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) { lost("discovery failed $status"); return }
             val service = g.getService(BleUuids.SERVICE) ?: run { lost("service missing"); return }
             val ib = service.getCharacteristic(BleUuids.INBOX) ?: run { lost("inbox missing"); return }
             val ob = service.getCharacteristic(BleUuids.OUTBOX) ?: run { lost("outbox missing"); return }
@@ -199,6 +212,7 @@ class BleChannel(
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) { lost("write failed $status"); return }
             synchronized(lock) { slots.complete() }
             drain()
         }
@@ -246,15 +260,30 @@ class BleChannel(
     /** Enables outbox notifications; [BluetoothGattCallback.onDescriptorWrite] finishes the handshake. */
     private fun subscribe(g: BluetoothGatt) {
         val ob = synchronized(lock) { outbox } ?: run { lost("outbox missing"); return }
-        g.setCharacteristicNotification(ob, true)
+        if (!g.setCharacteristicNotification(ob, true)) { lost("notification rejected"); return }
         val cccd = ob.getDescriptor(BleUuids.CCCD) ?: run { lost("cccd missing"); return }
-        if (Build.VERSION.SDK_INT >= 33) {
-            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        val accepted = if (Build.VERSION.SDK_INT >= 33) {
+            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
             cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             @Suppress("DEPRECATION")
             g.writeDescriptor(cccd)
+        }
+        if (!accepted) lost("subscribe rejected")
+    }
+
+    override fun sendMotion(sample: Message.Motion) {
+        // A GATT write can block on Binder. Never make the UDP sender wait for it.
+        synchronized(lock) {
+            if (closed) return
+            slots.offerMotion(sample)
+            if (slots.busy || drainScheduled) return
+            drainScheduled = true
+        }
+        handler.post {
+            synchronized(lock) { drainScheduled = false }
+            drain()
         }
     }
 
@@ -276,7 +305,7 @@ class BleChannel(
     override fun onActiveChanged(active: Boolean) {
         val g = synchronized(lock) { gatt } ?: return
         // requestConnectionPriority is a blocking stack call and this runs on the owner's single
-        // dispatcher thread, which also drives the cursor flush loop.
+        // dispatcher thread, which also sends cursor updates.
         handler.post {
             runCatching {
                 g.requestConnectionPriority(
@@ -295,8 +324,12 @@ class BleChannel(
         } ?: return
         val bytes = when (d.kind) {
             OutgoingSlots.Kind.PING -> UdpCodec.ping(sid)
-            OutgoingSlots.Kind.MV -> UdpCodec.mv(sid, d.dx, d.dy)
-            OutgoingSlots.Kind.SCR -> UdpCodec.scr(sid, d.dx, d.dy)
+            OutgoingSlots.Kind.MV -> d.motion?.let { codec?.motion(it) ?: UdpCodec.motion(sid, it) } ?: UdpCodec.mv(sid, d.dx, d.dy)
+            OutgoingSlots.Kind.SCR -> codec?.scroll(d.dx, d.dy) ?: UdpCodec.scr(sid, d.dx, d.dy)
+        }
+        if (bytes.size > payloadLimit) {
+            lost("datagram exceeds negotiated MTU")
+            return
         }
         val ok = runCatching {
             if (Build.VERSION.SDK_INT >= 33) {

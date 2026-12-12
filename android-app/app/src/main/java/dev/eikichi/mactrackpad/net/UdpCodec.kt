@@ -9,7 +9,7 @@ import kotlinx.serialization.json.jsonPrimitive
 object UdpCodec {
     /**
      * Appends `"sid":"..."` to the JSON object [m] encodes to, without re-parsing it — this runs
-     * at up to 125 Hz for `mv`. Safe because [Wire.encode] always emits an object ending in `}`
+     * on the input path for legacy peers. Safe because [Wire.encode] always emits an object ending in `}`
      * and `sid` is a hex device-session id with no characters that need JSON escaping.
      */
     private fun withSid(m: Message, sid: String): ByteArray {
@@ -19,6 +19,11 @@ object UdpCodec {
     }
 
     fun ping(sid: String): ByteArray = withSid(Message.Ping, sid)
+
+    fun motion(sid: String, sample: Message.Motion): ByteArray {
+        require(sample.b == null && sample.s == null && sample.n == null)
+        return withSid(sample, sid)
+    }
 
     fun mv(sid: String, dx: Float, dy: Float): ByteArray = withSid(Message.Mv(dx, dy), sid)
 
