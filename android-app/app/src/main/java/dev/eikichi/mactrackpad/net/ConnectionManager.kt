@@ -89,6 +89,7 @@ class ConnectionManager(
     private val repo: PairingStore,
     private val deviceName: String,
     injectedConn: CoroutineDispatcher? = null,
+    webSocketFactory: WebSocket.Factory? = null,
     private val resolveHost: (suspend (hostName: String) -> String?)? = null,
     private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     private val bleFactory: ((bleId: String, sid: String, onReady: () -> Unit, onPong: () -> Unit, onLost: () -> Unit) -> BleLink?)? = null,
@@ -108,7 +109,7 @@ class ConnectionManager(
         private val FATAL_CODES = setOf("badToken", "badVersion", "protocol")
     }
 
-    private val client = OkHttpClient.Builder()
+    private val client = webSocketFactory ?: OkHttpClient.Builder()
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .socketFactory(TunedSocketFactory())
@@ -124,30 +125,44 @@ class ConnectionManager(
     private var flushJob: Job? = null
     private var pingJob: Job? = null
     private var missedPongs = 0
+    private val _diagnostics = MutableStateFlow(ConnectionDiagnostics())
+    val diagnostics: StateFlow<ConnectionDiagnostics> = _diagnostics
+    private var windows = Tier.entries.associateWith { PingWindow() }
+    private var bleStatus: String? = null
+
+    private fun refreshDiagnostics() {
+        if (_state.value !is ConnectionState.Connected) return
+        _diagnostics.value = _diagnostics.value.copy(
+            active = _activeTier.value,
+            stats = windows.mapValues { it.value.snapshot() },
+            bleStatus = bleStatus,
+        )
+    }
+
+    private fun sendWs(message: Message) {
+        socket?.send(Wire.encode(message))
+    }
+
     private val policy = ReconnectPolicy()
     private var userDisconnected = false
-    @Volatile private var udp: UdpChannel? = null
+    private var udp: UdpChannel? = null
     private var udpEnabled = true
     private var udpSid: String? = null
-    @Volatile private var udpJob: Job? = null
+    private var udpJob: Job? = null
     private val udpHealth = TransportHealth()
     private val bleHealth = TransportHealth()
     private val ladder = TransportLadder()
-    /** BLE tier channel; null until a [BleLink] is adopted. */
-    @Volatile private var ble: MoveTransport? = null
-    @Volatile private var udpHeartbeat: Job? = null
+    /** Retain even a scanning link so disabling BLE cancels the current attempt. */
+    private var ble: MoveTransport? = null
+    private var udpHeartbeat: Job? = null
     private var bleEnabled = false
     private var bleId: String? = null
-    @Volatile private var bleJob: Job? = null
-    @Volatile private var bleHeartbeat: Job? = null
+    private var bleJob: Job? = null
+    private var bleHeartbeat: Job? = null
     private var bleAttempt = 0
     // ---
 
-    /**
-     * Set by [shutdown] before it touches `udp`/`udpJob`/`udpHeartbeat` off-[conn] (see the
-     * comment on [shutdown]). Volatile so the [conn]-confined `startUdp()` adoption check and the
-     * heartbeat loop observe it promptly and refuse to resurrect UDP after teardown has begun.
-     */
+    /** Set before queuing final cleanup so pending attempts cannot be adopted. */
     @Volatile private var shuttingDown = false
 
     private val coalescer = MoveCoalescer()
@@ -166,18 +181,27 @@ class ConnectionManager(
 
     /** Runs on [conn]: feeds one tier's health into the ladder and publishes the verdict. */
     private fun publish(tier: Tier, health: TransportHealth, nowMs: Long) =
-        setTier(ladder.report(tier, health.state, nowMs))
+        setTier(ladder.report(tier, health.state, nowMs), tier.label + when (health.state) {
+            HealthState.DOWN -> " の応答が停止"
+            HealthState.DEGRADED -> " の遅延が増加"
+            HealthState.HEALTHY -> " の疎通を確認"
+        })
 
     /**
      * Runs on [conn]: makes [tier] the published active tier. Tiers that gain or lose the
      * traffic are told, so BLE can raise/lower its connection interval.
      */
-    private fun setTier(tier: Tier) {
+    private fun setTier(tier: Tier, reason: String) {
         val before = _activeTier.value
-        if (before == tier) return
+        if (before == tier) { refreshDiagnostics(); return }
         transportFor(before)?.onActiveChanged(false)
         _activeTier.value = tier
         transportFor(tier)?.onActiveChanged(true)
+        if (_state.value is ConnectionState.Connected) {
+            val old = _diagnostics.value
+            _diagnostics.value = old.copy(active = tier, switches = old.switches + 1, lastReason = reason)
+        }
+        refreshDiagnostics()
     }
 
     private fun transportFor(tier: Tier): MoveTransport? = when (tier) {
@@ -197,6 +221,7 @@ class ConnectionManager(
 
     /** Must run on [conn] so the `socket` field is assigned before any callback is processed. */
     private fun open() {
+        if (shuttingDown) return
         val (host, port, token) = target ?: return
         socket?.cancel()
         _state.value = ConnectionState.Connecting(host)
@@ -245,11 +270,13 @@ class ConnectionManager(
         when (msg) {
             is Message.PairPin -> _state.value = ConnectionState.Pairing(host)
             is Message.Paired -> {
+                val current = socket
                 repo.save(Pairing(host, port, msg.token, msg.macAddr, msg.hostName))
+                if (current !== socket) return
                 target = Triple(host, port, msg.token)
-                onReady(msg.hostName)
+                onReady(msg.hostName, msg.udpSid, msg.bleId)
             }
-            is Message.Ready -> { udpSid = msg.udpSid; bleId = msg.bleId; onReady(msg.hostName) }
+            is Message.Ready -> onReady(msg.hostName, msg.udpSid, msg.bleId)
             is Message.Err -> {
                 // badToken: the stored pairing is worthless, drop it. badVersion / protocol: retrying
                 // cannot help, so stop reconnecting but keep the pairing for a later app version.
@@ -264,7 +291,11 @@ class ConnectionManager(
                 }
             }
             is Message.Ping -> socket?.send(Wire.encode(Message.Pong))
-            is Message.Pong -> missedPongs = 0
+            is Message.Pong -> {
+                missedPongs = 0
+                windows.getValue(Tier.WS).pong(clock())
+                refreshDiagnostics()
+            }
             else -> {}
         }
     }
@@ -278,19 +309,19 @@ class ConnectionManager(
     @VisibleForTesting
     internal fun debugReady(hostName: String, udpSid: String?, bleId: String?) {
         scope.launch(conn) {
-            this@ConnectionManager.udpSid = udpSid
-            this@ConnectionManager.bleId = bleId
-            onReady(hostName)
+            onReady(hostName, udpSid, bleId)
         }
     }
 
-    private fun onReady(hostName: String) {
+    private fun onReady(hostName: String, sid: String?, bluetoothId: String?) {
+        if (shuttingDown) return
+        udpSid = sid
+        bleId = bluetoothId
         policy.onSuccess()
         missedPongs = 0
-        // Fresh session: anything left over from before the (re)connect would replay as one
-        // stale jump on the first tick. Drained here, before the state flip below, because
-        // move() only starts feeding the coalescer once state is Connected — draining after the
-        // flip could race a just-arrived real delta and throw it away along with the stale one.
+        windows = Tier.entries.associateWith { PingWindow() }
+        _diagnostics.value = ConnectionDiagnostics(active = Tier.WS)
+        // Do not replay previous gestures into a new session.
         coalescer.drain(); scrCoalescer.drain()
         _state.value = ConnectionState.Connected(hostName)
         flushJob?.cancel()
@@ -333,7 +364,9 @@ class ConnectionManager(
                 // each ping and reset by any `pong`, so it leads the misses by one: tick 1 sends
                 // the first ping, tick 2 sends with 1 unanswered, tick 3 sees 3 with 2 unanswered.
                 if (++missedPongs > 2) { socket?.cancel(); return@launch }
-                socket?.send(Wire.encode(Message.Ping))
+                windows.getValue(Tier.WS).ping(clock())
+                sendWs(Message.Ping)
+                refreshDiagnostics()
             }
         }
         startUdp()
@@ -350,7 +383,11 @@ class ConnectionManager(
             while (isActive && !shuttingDown) {
                 val now = clock()
                 val wasDown = health.state == HealthState.DOWN
-                if (health.onTick(now)) transport()?.sendPing()
+                if (health.onTick(now)) {
+                    windows.getValue(tier).ping(now)
+                    transport()?.sendPing()
+                    refreshDiagnostics()
+                }
                 // onTick only ever moves the state toward DOWN; report that edge so the ladder
                 // demotes without waiting for a pong that won't come.
                 if (!wasDown && health.state == HealthState.DOWN) {
@@ -358,8 +395,8 @@ class ConnectionManager(
                     // A BLE link that stops answering — a wedged GATT write, a peer that went
                     // silent without the stack noticing — never delivers onLost, so this Down
                     // edge is the only restart trigger there is. startBle() tears the channel
-                    // down and reconnects with backoff.
-                    if (tier == Tier.BLE) startBle()
+                    // down and starts a new attempt.
+                    if (tier == Tier.BLE) startBle(reason = "Bluetooth の応答が停止")
                 }
                 delay(500)
             }
@@ -371,7 +408,8 @@ class ConnectionManager(
         udpJob?.cancel()
         udp?.close(); udp = null
         udpHealth.reset()
-        setTier(ladder.forget(Tier.UDP))
+        windows.getValue(Tier.UDP).stop()
+        setTier(ladder.forget(Tier.UDP), "UDP を再設定")
         val sid = udpSid
         val (host, port, _) = target ?: return
         if (udpEnabled && sid != null) {
@@ -391,6 +429,7 @@ class ConnectionManager(
                                     val me = holder[0]
                                     if (me != null && udp === me) {
                                         val now = clock()
+                                        windows.getValue(Tier.UDP).pong(now)
                                         udpHealth.onPong(now)
                                         publish(Tier.UDP, udpHealth, now)
                                     }
@@ -417,93 +456,101 @@ class ConnectionManager(
         }
     }
 
-    /**
-     * Runs on [conn]: tears down any BLE link and, if the setting is on and the Mac advertised a
-     * bleId, connects. Unlike UDP there is no probe: the link either comes up (onReady → first
-     * ping → pong → Healthy) or is lost, in which case we retry with backoff while enabled.
-     */
-    private fun startBle() {
-        bleHeartbeat?.cancel(); bleJob?.cancel()
-        // Close before forget(): the channel's own teardown handles the GATT disconnect, so
-        // onActiveChanged(false) being skipped here (ble is already null by the time setTier
-        // below could fire it) doesn't matter — close() drops the connection outright.
-        ble?.close(); ble = null
+    private fun stopBle(reason: String) {
+        bleJob?.cancel(); bleJob = null
+        bleHeartbeat?.cancel(); bleHeartbeat = null
+        val previous = ble
+        ble = null
+        previous?.close()
         bleHealth.reset()
-        setTier(ladder.forget(Tier.BLE))
+        windows.getValue(Tier.BLE).stop()
+        bleStatus = null
+        setTier(ladder.forget(Tier.BLE), reason)
+    }
+
+    private fun retryBle(reason: String) {
+        val waitMs = (1000L shl bleAttempt).coerceAtMost(10_000L)
+        bleAttempt = (bleAttempt + 1).coerceAtMost(4)
+        startBle(waitMs, reason)
+    }
+
+    /** bleJob owns the backoff and connection deadline until the first pong. Every
+     * callback checks link identity, even for multiple attempts with the same sid. */
+    private fun startBle(waitMs: Long = 0L, reason: String = "Bluetooth を再設定") {
+        stopBle(reason)
         val id = bleId ?: return
         val sid = udpSid ?: return
         val factory = bleFactory ?: return
-        if (!bleEnabled) return
+        if (!bleEnabled || shuttingDown || _state.value !is ConnectionState.Connected) return
+        bleStatus = if (waitMs > 0) "$reason・再試行待ち" else "接続中"
+        refreshDiagnostics()
         bleJob = scope.launch(conn) {
-            val holder = arrayOfNulls<BleLink>(1)
-            val channel = factory(
+            delay(waitMs)
+            if (shuttingDown || !bleEnabled || sid != udpSid || !isActive) return@launch
+            bleStatus = "接続中"
+            refreshDiagnostics()
+            lateinit var link: BleLink
+            fun current() = !shuttingDown && bleEnabled && ble === link && udpSid == sid &&
+                _state.value is ConnectionState.Connected
+            link = factory(
                 id, sid,
                 /* onReady */ {
-                    scope.launch(conn) {
-                        val me = holder[0] ?: return@launch
-                        // udpSid != sid: this channel belongs to a session that has since been
-                        // replaced (or dropped) — its datagrams would carry a dead sid the Mac
-                        // would drop, so refuse adoption rather than go quietly dark.
-                        if (ble != null || shuttingDown || !bleEnabled || udpSid != sid || _state.value !is ConnectionState.Connected) { me.close(); return@launch }
-                        ble = me
-                        bleAttempt = 0
+                    scope.launch(conn) ready@{
+                        if (!current() || bleHeartbeat != null) return@ready
+                        bleStatus = "応答待ち"
                         bleHeartbeat = startHeartbeat(Tier.BLE, bleHealth) { ble }
-                        // No explicit probe here: startHeartbeat's first tick already pings on this
-                        // same instant, since bleHealth was just reset() (DOWN, lastPingAt == -1) and
-                        // TransportHealth.onTick returns true immediately.
+                        bleJob?.cancel()
+                        bleJob = scope.launch(conn) {
+                            delay(6_000)
+                            if (current()) retryBle("Bluetooth の初回応答なし")
+                        }
                     }
                 },
                 /* onPong */ {
-                    scope.launch(conn) {
-                        val me = holder[0]
-                        if (me != null && ble === me) {
-                            val now = clock()
-                            bleHealth.onPong(now)
-                            // Standby BLE sits at LOW_POWER (100–125 ms interval), so this is the
-                            // number that decides whether the tier reads Degraded while idle.
-                            if (BuildConfig.DEBUG) Log.d(TAG, "ble pong rtt=${bleHealth.lastRttMs}ms state=${bleHealth.state}")
-                            publish(Tier.BLE, bleHealth, now)
-                        }
+                    scope.launch(conn) pong@{
+                        if (!current() || bleHeartbeat == null) return@pong
+                        bleJob?.cancel(); bleJob = null
+                        bleAttempt = 0
+                        bleStatus = null
+                        val now = clock()
+                        windows.getValue(Tier.BLE).pong(now)
+                        bleHealth.onPong(now)
+                        if (BuildConfig.DEBUG) Log.d(TAG, "ble pong rtt=${bleHealth.lastRttMs}ms state=${bleHealth.state}")
+                        publish(Tier.BLE, bleHealth, now)
                     }
                 },
                 /* onLost */ {
-                    scope.launch(conn) {
-                        val me = holder[0] ?: return@launch
-                        // Stale session: this channel's sid is no longer the live one (a newer
-                        // startBle() has already run for the current session, or the session was
-                        // torn down). Its own bleHealth/ladder state is not ours to touch or retry.
-                        if (udpSid != sid) { me.close(); return@launch }
-                        if (ble === me) { ble = null; bleHeartbeat?.cancel() }
-                        bleHealth.reset()
-                        setTier(ladder.forget(Tier.BLE))
-                        if (bleEnabled && !shuttingDown && _state.value is ConnectionState.Connected && udpSid == sid) {
-                            val delayMs = (1000L shl bleAttempt).coerceAtMost(10_000L)   // 1s,2s,4s,8s,10s,10s…
-                            bleAttempt = (bleAttempt + 1).coerceAtMost(10)
-                            delay(delayMs)
-                            if (bleEnabled && !shuttingDown && ble == null && _state.value is ConnectionState.Connected) startBle()
-                        }
-                    }
+                    scope.launch(conn) { if (current()) retryBle("Bluetooth 切断") }
                 },
             ) ?: run {
-                Log.i(TAG, "BLE tier unavailable (permission or adapter)")
+                bleStatus = "利用不可"
+                refreshDiagnostics()
                 return@launch
             }
-            holder[0] = channel
-            channel.start(packed = false)
+            ble = link
+            if (!current()) { ble = null; link.close(); return@launch }
+            try {
+                link.start(packed = false)
+            } catch (_: SecurityException) {
+                stopBle("Bluetooth の権限なし")
+                bleStatus = "権限なし"
+                refreshDiagnostics()
+                return@launch
+            }
+            delay(20_000) // scan + GATT negotiation, even when an OS callback never arrives
+            if (current()) retryBle("Bluetooth 接続タイムアウト")
         }
     }
 
     /** Runs on [conn]; only ever reached for the socket that is still current. */
     private fun closed(reason: String?) {
-        flushJob?.cancel(); pingJob?.cancel(); udpJob?.cancel(); udpHeartbeat?.cancel()
+        flushJob?.cancel(); flushJob = null; pingJob?.cancel(); udpJob?.cancel(); udpHeartbeat?.cancel()
         socket = null
         udp?.close(); udp = null; udpSid = null; udpHealth.reset()
-        bleHeartbeat?.cancel(); bleJob?.cancel()
-        // ble is nulled here, before ladder.reset()/setTier() below, so the onActiveChanged(false)
-        // that setTier() would otherwise fire on it never runs — moot anyway, since close() drops
-        // the GATT link itself regardless of connection-priority state.
-        ble?.close(); ble = null; bleId = null; bleHealth.reset(); bleAttempt = 0
-        ladder.reset(); setTier(Tier.WS)
+        stopBle("切断")
+        bleId = null; bleAttempt = 0
+        ladder.reset(); setTier(Tier.WS, "切断")
+        _diagnostics.value = ConnectionDiagnostics()
         if (_state.value !is ConnectionState.Disconnected) _state.value = ConnectionState.Disconnected(reason)
         if (!userDisconnected && target?.third != null) scheduleReconnect()
     }
@@ -514,7 +561,8 @@ class ConnectionManager(
             udpEnabled = enabled
             if (!enabled) {
                 udpHeartbeat?.cancel(); udpJob?.cancel(); udp?.close(); udp = null
-                udpHealth.reset(); setTier(ladder.forget(Tier.UDP))
+                udpHealth.reset(); windows.getValue(Tier.UDP).stop()
+                setTier(ladder.forget(Tier.UDP), "UDP をオフに変更")
             } else if (_state.value is ConnectionState.Connected && udp == null) {
                 startUdp()
             }
@@ -527,12 +575,8 @@ class ConnectionManager(
             bleEnabled = enabled
             bleAttempt = 0
             if (!enabled) {
-                bleHeartbeat?.cancel(); bleJob?.cancel()
-                // See startBle(): close() disconnects the GATT itself, so skipping
-                // onActiveChanged(false) here (ble is nulled first) is moot.
-                ble?.close(); ble = null
-                bleHealth.reset(); setTier(ladder.forget(Tier.BLE))
-            } else if (_state.value is ConnectionState.Connected && ble == null) {
+                stopBle("Bluetooth をオフに変更")
+            } else if (_state.value is ConnectionState.Connected && ble == null && bleJob?.isActive != true) {
                 startBle()
             }
         }
@@ -564,7 +608,11 @@ class ConnectionManager(
     fun kick() {
         scope.launch(conn) {
             if (userDisconnected || target?.third == null) return@launch
-            if (_state.value is ConnectionState.Connected) { udp?.sendPing(); ble?.sendPing(); return@launch }
+            if (_state.value is ConnectionState.Connected) {
+                udp?.sendPing()
+                if (bleHeartbeat != null) ble?.sendPing()
+                return@launch
+            }
             reconnectJob?.cancel()
             policy.resetBackoff()
             open()
@@ -594,31 +642,26 @@ class ConnectionManager(
         }
     }
 
-    /** Tear down for good: disconnect and release the dispatcher thread we created. */
+    /** viewModelScope has already been cancelled in onCleared. Queue a final,
+     * non-suspending cleanup directly on the owner dispatcher, so pending BLE
+     * attempts and the WS carrying held input are all closed. */
     fun shutdown() {
-        // Off-`conn` on purpose: `disconnect()` below launches on `scope`, which callers typically
-        // tie to a lifecycle that is already cancelled by the time `shutdown()` runs (e.g.
-        // viewModelScope in onCleared()), so that launch would never execute and the UDP socket's
-        // receive-loop thread would leak for the process lifetime. Safe because `shutdown()` is
-        // the terminal call on this instance and `DatagramSocket.close()` is thread-safe.
-        // `shuttingDown` is set first (and `udp`/`udpJob`/`udpHeartbeat`, plus their BLE
-        // counterparts `ble`/`bleJob`/`bleHeartbeat`, are `@Volatile`) so an in-flight
-        // `startUdp()`/`startBle()` adoption on [conn] — which races this off-thread teardown —
-        // reliably observes it and refuses to adopt a channel after we've started closing.
+        if (shuttingDown) return
         shuttingDown = true
-        udpHeartbeat?.cancel(); udpJob?.cancel(); udp?.close(); udp = null
-        // See startBle(): close() disconnects the GATT itself, independent of onActiveChanged.
-        bleHeartbeat?.cancel(); bleJob?.cancel(); ble?.close(); ble = null
-        disconnect()
-        if (ownsDispatcher) (conn as? ExecutorCoroutineDispatcher)?.close()
+        conn.dispatch(kotlin.coroutines.EmptyCoroutineContext) {
+            disconnectNow()
+            if (ownsDispatcher) (conn as ExecutorCoroutineDispatcher).close()
+        }
+    }
+
+    private fun disconnectNow() {
+        userDisconnected = true
+        reconnectJob?.cancel()
+        socket?.close(1000, "bye")
+        closed(null)
     }
 
     fun disconnect() {
-        scope.launch(conn) {
-            userDisconnected = true
-            reconnectJob?.cancel()
-            socket?.close(1000, "bye")
-            closed(null)
-        }
+        scope.launch(conn) { disconnectNow() }
     }
 }

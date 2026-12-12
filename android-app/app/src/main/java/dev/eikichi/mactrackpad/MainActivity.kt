@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
                         showSettings -> SettingsScreen(
                             settings = settings,
                             pairing = p,
+                            diagnostics = vm.connection.diagnostics,
                             onUpdate = vm::updateSettings,
                             onUnpair = { showSettings = false; vm.unpair() },
                             onBack = { showSettings = false },

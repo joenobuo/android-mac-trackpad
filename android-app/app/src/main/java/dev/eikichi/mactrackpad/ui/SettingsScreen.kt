@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.eikichi.mactrackpad.net.ConnectionDiagnostics
+import dev.eikichi.mactrackpad.net.Tier
+import kotlinx.coroutines.flow.StateFlow
 import dev.eikichi.mactrackpad.net.BlePermissions
 import dev.eikichi.mactrackpad.net.Pairing
 import dev.eikichi.mactrackpad.settings.Settings
@@ -67,6 +72,7 @@ import dev.eikichi.mactrackpad.settings.Settings
 fun SettingsScreen(
     settings: Settings,
     pairing: Pairing,
+    diagnostics: StateFlow<ConnectionDiagnostics>,
     onUpdate: ((Settings) -> Settings) -> Unit,
     onUnpair: () -> Unit,
     onBack: () -> Unit,
@@ -140,6 +146,7 @@ fun SettingsScreen(
                         else -> bleReason = why
                     }
                 }
+                DiagnosticsPanel(diagnostics, settings)
             }
             SettingsGroup("テキスト送信") {
                 SettingRow(Icons.Outlined.Keyboard, "送信のタイミング", null) {
@@ -245,5 +252,59 @@ private fun SettingSwitch(icon: ImageVector, title: String, description: String,
         }
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+private val Tier.displayName: String
+    get() = when (this) {
+        Tier.UDP -> "UDP"
+        Tier.BLE -> "Bluetooth"
+        Tier.WS -> "WebSocket"
+    }
+
+@Composable
+private fun DiagnosticsPanel(flow: StateFlow<ConnectionDiagnostics>, settings: Settings) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+        Text(if (expanded) "通信診断を閉じる" else "通信診断を表示")
+    }
+    if (!expanded) return
+    val data by flow.collectAsStateWithLifecycle()
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("移動経路　" + (data.active?.displayName ?: "未接続"), style = MaterialTheme.typography.titleSmall)
+        if (data.active == null) {
+            Text("接続後に計測を開始します", style = MaterialTheme.typography.bodySmall)
+            return@Column
+        }
+        for (tier in Tier.entries) {
+            val stats = data.stats[tier]
+            val disabled = (tier == Tier.UDP && !settings.udpMove) || (tier == Tier.BLE && !settings.bleMove)
+            val bluetooth = data.bleStatus
+            val status = when {
+                disabled -> "オフ"
+                tier == Tier.BLE && bluetooth != null -> bluetooth
+                stats?.rttMs != null -> "${stats.rttMs} ms"
+                else -> "未計測"
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(tier.displayName, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1.5f)) {
+                    Text(status, style = MaterialTheme.typography.bodyMedium)
+                    if (!disabled && stats != null && stats.samples > 0) {
+                        Text("応答欠落 ${stats.missed}/${stats.samples} 回（${100 * stats.missed / stats.samples}%）",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        HorizontalDivider()
+        Text("経路切替　${data.switches} 回", style = MaterialTheme.typography.bodyMedium)
+        data.lastReason?.let { Text("前回の理由　$it", style = MaterialTheme.typography.bodyMedium) }
+        Text(
+            "今回の接続で測定した往復時間です。応答欠落は直近最大20回の定期通信で、次の確認までに応答がなかった割合です。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
