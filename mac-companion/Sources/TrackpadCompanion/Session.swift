@@ -25,7 +25,7 @@ actor Session {
     /// the one that published it and no other session is still authenticated (see `hasOtherAuthenticated`).
     private var publishedPin = false
     private var publishedName = false
-    private var authenticated = false
+    private(set) var authenticated = false
     /// Device this session authenticated as; used to revoke the live session on unpair.
     private(set) var authDeviceId: String?
 
@@ -118,6 +118,7 @@ actor Session {
     }
 
     private func handle(_ input: SessionInput) async {
+        guard !closed else { return }
         if case .received(.pong) = input { missedPongs = 0 }
         let effects = machine.handle(input)
         for e in effects { await run(e) }
@@ -127,7 +128,7 @@ actor Session {
         switch effect {
         case .send(let m): send(m)
         case .close: close()
-        case .inject(let m): await injector.handle(m)
+        case .inject(let m): await injector.handle(m, from: udpSid)
         case .beginPairing:
             do {
                 let pin = try await store.beginPairing(sessionId: id)
@@ -141,6 +142,7 @@ actor Session {
             guard case .pairing(let deviceId, let name) = machine.state else { return }
             do {
                 let token = try await store.verifyPin(pin, sessionId: id, deviceId: deviceId, name: name)
+                guard !closed else { return }
                 publishedPin = false
                 publishedName = true
                 authenticated = true
@@ -156,11 +158,13 @@ actor Session {
             }
         case .authenticate(let deviceId, let token):
             let ok = await store.authenticate(deviceId: deviceId, token: token)
-            if ok {
+            guard !closed else { return }
+            if ok { authDeviceId = deviceId } // include wake probes in revocation
+            if ok && !machine.wakeProbe {
                 let name = await store.devices().first { $0.deviceId == deviceId }?.name ?? deviceId
+                guard !closed else { return }
                 publishedName = true
                 authenticated = true
-                authDeviceId = deviceId
                 onAuthenticated(id, udpSid)
                 await MainActor.run { state.connectedDeviceName = name; state.status = "接続中" }
             }
@@ -188,14 +192,11 @@ actor Session {
         onClose(id)
         Task {
             await store.cancelPairing(sessionId: id)
-            // Held modifiers are per-device state, so release them unconditionally on close —
-            // never leave another device's `mod` hold stuck because this session's peer is
-            // still authenticated.
-            if wasAuthenticated { await injector.releaseHeldModifiers() }
-            // If another session is still authenticated, it owns the rest of the shared
-            // UI/injector state — leave that alone rather than clobbering it.
-            if wasAuthenticated, await hasOtherAuthenticated(id) { return }
-            if wasAuthenticated { await injector.releaseAll() }
+            if wasAuthenticated {
+                await injector.closeSession(udpSid)
+                if await hasOtherAuthenticated(id) { return }
+                await injector.restoreAfterDisconnect()
+            }
             guard hadPin || hadName else { return }
             await MainActor.run {
                 if hadPin { state.pin = nil }

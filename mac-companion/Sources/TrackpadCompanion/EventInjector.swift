@@ -48,7 +48,22 @@ final class EventInjector {
         ev.post(tap: .cghidEventTap)
     }
 
-    func handle(_ msg: Message) async {
+    private var inputs = SessionInputs()
+    private var lastMove = -Double.infinity
+
+    func handle(_ input: Message, from sid: String) async {
+        // Apply a correction, the button and any overtaking motion in one MainActor turn.
+        for msg in inputs.receive(input, from: sid) {
+            switch msg {
+            case .mv, .btn, .click, .scr:
+                handleMouse(msg)
+            case .mod(let m, let state): text.hold(m, down: state == .down)
+            default: await handleOther(msg)
+            }
+        }
+    }
+
+    private func handleOther(_ msg: Message) async {
         switch msg {
         case let .txt(s):
             await text.inject(text: s)
@@ -75,8 +90,6 @@ final class EventInjector {
             } else {
                 NSLog("EventInjector: unresolvable key %@ mod %@", k, mod.joined(separator: ","))
             }
-        case let .mod(m, state):
-            text.hold(m, down: state == .down)
         case let .zoom(s):
             let n = zoom.feed(scale: s, at: Date().timeIntervalSinceReferenceDate)
             guard n != 0 else { break }
@@ -95,35 +108,41 @@ final class EventInjector {
                 text.press(stroke)
             }
         case .wakeDisplay:
-            position = nil
-            DisplayWaker.wake()
-        default:
-            handleMouse(msg)
+            DisplayWaker.wake(nudge: !leftDown && !rightDown)
+        default: break
         }
+    }
+
+    // HID can lag the just-posted final move. After idle, re-read a physical mouse.
+    private func buttonPosition() -> CGPoint {
+        let p = ProcessInfo.processInfo.systemUptime - lastMove < 0.1 ? position ?? cursor : cursor
+        position = p
+        return p
     }
 
     /// Mouse/scroll injection (synchronous; also used by `releaseAll`).
     private func handleMouse(_ msg: Message) {
         switch msg {
         case let .mv(dx, dy, _):
+            guard dx.isFinite, dy.isFinite, abs(dx) <= 2e12, abs(dy) <= 2e12 else { return }
             let d = math.step(dx: dx, dy: dy)
+            guard d.dx != 0 || d.dy != 0 else { return }
             let base = position ?? cursor
             let p = clamp(CGPoint(x: base.x + Double(d.dx), y: base.y + Double(d.dy)))
             position = p
+            lastMove = ProcessInfo.processInfo.systemUptime
             let delta = (x: Int(d.dx), y: Int(d.dy))
             if leftDown { post(.leftMouseDragged, at: p, button: .left, delta: delta) }
             else if rightDown { post(.rightMouseDragged, at: p, button: .right, delta: delta) }
             else { post(.mouseMoved, at: p, button: .left, delta: delta) }
         case let .click(button, count):
-            position = nil
-            let p = cursor
+            let p = buttonPosition()
             for n in 1...min(max(count, 1), 3) {
                 post(button == .left ? .leftMouseDown : .rightMouseDown, at: p, button: button == .left ? .left : .right, clickCount: n)
                 post(button == .left ? .leftMouseUp : .rightMouseUp, at: p, button: button == .left ? .left : .right, clickCount: n)
             }
         case let .btn(button, state):
-            position = nil
-            let p = cursor
+            let p = buttonPosition()
             switch (button, state) {
             case (.left, .down): leftDown = true; post(.leftMouseDown, at: p, button: .left)
             case (.left, .up): leftDown = false; post(.leftMouseUp, at: p, button: .left)
@@ -147,7 +166,7 @@ final class EventInjector {
         }
     }
 
-    /// Release any held buttons (called when a session drops).
+    /// Release all physical input when the companion quits.
     func releaseAll() {
         if leftDown { handleMouse(.btn(button: .left, state: .up)) }
         if rightDown { handleMouse(.btn(button: .right, state: .up)) }
@@ -156,11 +175,16 @@ final class EventInjector {
         text.restoreInputSourceNow()
     }
 
-    /// Release only held modifiers (e.g. from `mod`), without touching mouse button state.
-    /// Used when a per-device session closes but another session still owns the shared
-    /// UI/injector state — held modifiers are per-device and must not be orphaned.
-    func releaseHeldModifiers() {
-        text.releaseHeld()
+    func closeSession(_ sid: String) {
+        for msg in inputs.close(sid) {
+            if case .mod(let m, _) = msg { text.hold(m, down: false) }
+            else { handleMouse(msg) }
+        }
+    }
+
+    func restoreAfterDisconnect() {
+        position = nil
+        text.restoreInputSourceNow()
     }
 }
 

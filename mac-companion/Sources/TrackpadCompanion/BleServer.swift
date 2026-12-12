@@ -16,13 +16,13 @@ final class BleServer: NSObject, @unchecked Sendable {
     private let localName: String
     private let bleId: String
     private let isValidSid: @Sendable (String) -> Bool
-    private let inject: @Sendable (Message) -> Void
+    private let inject: @Sendable (String, Message) -> Void
     private let queue = DispatchQueue(label: "mactrackpad-ble", qos: .userInteractive)
     private var manager: CBPeripheralManager?
     private var outboxChar: CBMutableCharacteristic?
     private let pong = (try? Message.pong.encode()) ?? Data()
 
-    init(localName: String, bleId: String, isValidSid: @escaping @Sendable (String) -> Bool, inject: @escaping @Sendable (Message) -> Void) {
+    init(localName: String, bleId: String, isValidSid: @escaping @Sendable (String) -> Bool, inject: @escaping @Sendable (String, Message) -> Void) {
         self.localName = localName
         self.bleId = bleId
         self.isValidSid = isValidSid
@@ -89,7 +89,7 @@ extension BleServer: CBPeripheralManagerDelegate {
         for r in requests where r.characteristic.uuid == Self.inbox {
             guard let data = r.value else { continue }
             switch UdpGate.classify(data, isValidSid: isValidSid) {
-            case .inject(let msg): inject(msg)
+            case .inject(let sid, let msg): inject(sid, msg)
             case .pong:
                 if let out = outboxChar { m.updateValue(pong, for: out, onSubscribedCentrals: [r.central]) }
             case .drop: break

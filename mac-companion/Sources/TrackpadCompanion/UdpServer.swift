@@ -13,7 +13,7 @@ import TrackpadCore
 final class UdpServer: @unchecked Sendable {
     private let port: UInt16
     private let isValidSid: @Sendable (String) -> Bool
-    private let inject: @Sendable (Message) -> Void
+    private let inject: @Sendable (String, Message) -> Void
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "mactrackpad-udp", qos: .userInteractive)
     private let pong = (try? Message.pong.encode()) ?? Data()
@@ -24,7 +24,7 @@ final class UdpServer: @unchecked Sendable {
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var idleTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
 
-    init(port: UInt16, isValidSid: @escaping @Sendable (String) -> Bool, inject: @escaping @Sendable (Message) -> Void) {
+    init(port: UInt16, isValidSid: @escaping @Sendable (String) -> Bool, inject: @escaping @Sendable (String, Message) -> Void) {
         self.port = port
         self.isValidSid = isValidSid
         self.inject = inject
@@ -97,7 +97,7 @@ final class UdpServer: @unchecked Sendable {
                 if let data {
                     self.armIdleTimer(for: conn)
                     switch UdpGate.classify(data, isValidSid: self.isValidSid) {
-                    case .inject(let m): self.inject(m)
+                    case .inject(let sid, let m): self.inject(sid, m)
                     case .pong: conn.send(content: self.pong, completion: .contentProcessed { _ in })
                     case .drop: break
                     }

@@ -19,7 +19,7 @@ final class Server: @unchecked Sendable {
     /// Ordered UDP `mv` injection pipe: datagrams are authenticated by udpSid on the UDP queue
     /// and fed through this stream to a single MainActor consumer, so they never interleave out
     /// of arrival order.
-    private let udpPipe = AsyncStream<Message>.makeStream(bufferingPolicy: .bufferingNewest(64))
+    private let udpPipe = AsyncStream<(String, Message)>.makeStream(bufferingPolicy: .bufferingNewest(64))
     /// Per-launch identity the phone uses to pick our BLE advertisement out of the neighbourhood.
     let bleId: String = String((0..<8).map { _ in "0123456789abcdef".randomElement()! })
     private var ble: BleServer?
@@ -81,10 +81,15 @@ final class Server: @unchecked Sendable {
             // through a single MainActor consumer so they never interleave out of sequence.
             let injector = self.injector
             let stream = udpPipe.stream
-            Task { @MainActor in for await m in stream { await injector.handle(m) } }
+            Task { @MainActor [weak self] in
+                for await (sid, m) in stream {
+                    guard self?.isValidSid(sid) == true else { continue }
+                    await injector.handle(m, from: sid)
+                }
+            }
             let u = UdpServer(port: Self.port,
                               isValidSid: { [weak self] in self?.isValidSid($0) ?? false },
-                              inject: { [weak self] m in self?.udpPipe.continuation.yield(m) })
+                              inject: { [weak self] sid, m in self?.udpPipe.continuation.yield((sid, m)) })
             u.start()
             udp = u
 
@@ -92,7 +97,7 @@ final class Server: @unchecked Sendable {
             let b = BleServer(localName: "MT-\(bleId)",
                               bleId: bleId,
                               isValidSid: { [weak self] in self?.isValidSid($0) ?? false },
-                              inject: { [weak self] m in self?.udpPipe.continuation.yield(m) })
+                              inject: { [weak self] sid, m in self?.udpPipe.continuation.yield((sid, m)) })
             b.start()
             ble = b
         } catch {
@@ -114,7 +119,7 @@ final class Server: @unchecked Sendable {
         let snapshot = lock.withLock { Array(sessions.values) }
         var count = 0
         for session in snapshot where session.id != id {
-            if await session.authDeviceId != nil { count += 1 }
+            if await session.authenticated { count += 1 }
         }
         return count
     }
