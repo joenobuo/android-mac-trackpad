@@ -131,6 +131,7 @@ class ConnectionManager(
     private var lastFlushMs = -100L
     private var sampleTime: Long? = null
     private var packed = false
+    private val mirror = MotionMirror(scope, conn, clock)
     private var pingJob: Job? = null
     private var missedPongs = 0
     // The Mac answers WS pings in FIFO order. A wake check follows wakeDisplay, so
@@ -148,6 +149,7 @@ class ConnectionManager(
             active = _activeTier.value,
             stats = windows.mapValues { it.value.snapshot() },
             bleStatus = bleStatus,
+            parallelMotion = backupLink() != null,
         )
     }
 
@@ -191,6 +193,9 @@ class ConnectionManager(
      */
     private fun activeTransport(): MoveTransport? = transportFor(ladder.active)
 
+    private fun backupLink(): MoveTransport? =
+        if (packed && ladder.active == Tier.UDP && bleHealth.state != HealthState.DOWN) ble else null
+
     /** Runs on [conn]: feeds one tier's health into the ladder and publishes the verdict. */
     private fun publish(tier: Tier, health: TransportHealth, nowMs: Long) =
         setTier(ladder.report(tier, health.state, nowMs), tier.label + when (health.state) {
@@ -206,6 +211,7 @@ class ConnectionManager(
     private fun setTier(tier: Tier, reason: String) {
         val before = _activeTier.value
         if (before == tier) { refreshDiagnostics(); return }
+        mirror.stop()
         transportFor(before)?.onActiveChanged(false)
         _activeTier.value = tier
         transportFor(tier)?.onActiveChanged(true)
@@ -449,6 +455,7 @@ class ConnectionManager(
     }
 
     private fun stopBle(reason: String) {
+        mirror.stop()
         bleJob?.cancel(); bleJob = null
         bleHeartbeat?.cancel(); bleHeartbeat = null
         val previous = ble
@@ -646,7 +653,8 @@ class ConnectionManager(
         if (remaining <= 0) {
             if (fast != null) {
                 coalescer.drain()?.let { (x, y) ->
-                    pointer.move(x, y, fast, sampleTime)
+                    val sample = pointer.move(x, y, fast, sampleTime)
+                    if (sample != null) backupLink()?.let { mirror.offer(it, sample) }
                 }
                 scrCoalescer.drain()?.let { (x, y) -> fast.sendScr(x, y) }
             } else {

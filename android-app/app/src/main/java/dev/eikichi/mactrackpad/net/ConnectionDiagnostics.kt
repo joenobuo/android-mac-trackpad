@@ -8,6 +8,7 @@ data class ConnectionDiagnostics(
     val switches: Int = 0,
     val lastReason: String? = null,
     val bleStatus: String? = null,
+    val parallelMotion: Boolean = false,
 )
 
 /** Last 20 completed heartbeat intervals per tier. A miss means no response before

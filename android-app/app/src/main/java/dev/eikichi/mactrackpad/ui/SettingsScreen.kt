@@ -135,7 +135,7 @@ fun SettingsScreen(
                 }
                 SettingSwitch(
                     Icons.Outlined.Bluetooth, "Bluetooth を使う",
-                    bleReason ?: "ONにするとWi-Fiの電波が弱い時でもスムーズに操作できることがあります",
+                    bleReason ?: "対応するMacには移動をUDPと同時に送り、先に届いた方を使います。操作中の消費電力が増えます",
                     settings.bleMove,
                 ) { v ->
                     if (!v) { bleReason = null; onUpdate { it.copy(bleMove = false) }; return@SettingSwitch }
@@ -272,7 +272,7 @@ private fun DiagnosticsPanel(flow: StateFlow<ConnectionDiagnostics>, settings: S
     if (!expanded) return
     val data by flow.collectAsStateWithLifecycle()
     Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("移動経路　" + (data.active?.displayName ?: "未接続"), style = MaterialTheme.typography.titleSmall)
+        Text("移動経路　" + (if (data.parallelMotion) "UDP + Bluetooth" else data.active?.displayName ?: "未接続"), style = MaterialTheme.typography.titleSmall)
         if (data.active == null) {
             Text("接続後に計測を開始します", style = MaterialTheme.typography.bodySmall)
             return@Column

@@ -4,6 +4,7 @@ import dev.eikichi.mactrackpad.gesture.GestureInterpreter
 import dev.eikichi.mactrackpad.gesture.TrackpadAction
 import dev.eikichi.mactrackpad.protocol.Message
 import dev.eikichi.mactrackpad.protocol.Wire
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -75,11 +76,19 @@ class ConnectionSessionTest {
         }
     }
 
-    @Test fun firstPairingAdoptsUdpWithoutReconnecting() = runBlocking {
+    @Test fun firstPairingAdoptsUdpWithoutReconnecting() = checkUdp(packed = false)
+    @Test fun negotiatedPackedUdpAndBluetoothShareIdenticalSequences() = checkUdp(packed = true)
+
+    private fun checkUdp(packed: Boolean) = runBlocking {
         val sid = "0123456789abcdef0123456789abcdef"
+        val ble = CompletableDeferred<FakeBleLink>()
         val ws = Socket()
         val cm = ConnectionManager(this, FakePairingStore(), "phone", webSocketFactory = ws,
-            clock = { System.nanoTime() / 1_000_000L })
+            clock = { System.nanoTime() / 1_000_000L },
+            bleFactory = { id, session, ready, pong, lost ->
+                FakeBleLink(id, session, ready, pong, lost).also { ble.complete(it) }
+            })
+        cm.setBleEnabled(true)
         val loopback = InetAddress.getByName("127.0.0.1")
         try {
             DatagramSocket(0, loopback).use { server ->
@@ -88,18 +97,30 @@ class ConnectionSessionTest {
                 // Wait for listener installation on the connection dispatcher.
                 withTimeout(4000) { cm.state.first { it is ConnectionState.Connecting } }
                 assertFalse(cm.wakeIfConnected())
-                ws.receive(Message.Paired("tok", "aa:bb", "Mac", sid, "12345678", true))
+                ws.receive(Message.Paired("tok", "aa:bb", "Mac", sid, "12345678", true, packed))
                 val packet = DatagramPacket(ByteArray(256), 256)
                 server.receive(packet)
                 assertArrayEquals(UdpCodec.ping(sid), packet.data.copyOf(packet.length))
                 val pong = Wire.encode(Message.Pong).toByteArray()
                 server.send(DatagramPacket(pong, pong.size, packet.socketAddress))
                 withTimeout(4000) { cm.diagnostics.first { it.active == Tier.UDP } }
+                val link = withTimeout(4000) { ble.await() }
+                link.ready()
+                withTimeout(4000) { link.firstPing.await() }
+                link.pong()
+                withTimeout(4000) { cm.diagnostics.first { it.stats[Tier.BLE]?.rttMs != null } }
+                assertEquals(packed, cm.diagnostics.value.parallelMotion)
                 cm.move(2f, -1f)
                 packet.length = packet.data.size
                 server.receive(packet)
                 val motion = Message.Motion(0, 1, 2.0, -1.0)
-                assertEquals(motion, Wire.decode(String(packet.data, 0, packet.length)))
+                if (packed) {
+                    assertArrayEquals(FastCodec.create(sid, true)!!.motion(motion), packet.data.copyOf(packet.length))
+                    assertEquals(motion, withTimeout(4000) { link.firstSample.await() })
+                } else {
+                    assertEquals(motion, Wire.decode(String(packet.data, 0, packet.length)))
+                    assertFalse(link.firstSample.isCompleted)
+                }
                 assertEquals(1, ws.opens)
             }
         } finally {
@@ -320,5 +341,25 @@ class ConnectionSessionTest {
             Message.Motion(1, 1, 5.0, 0.0, ms = 102),
         ), h.socket.sent)
         h.cm.shutdown()
+    }
+
+    @Test fun bluetoothMirrorForwardsLatestOnlyAndReleasesPriority() = runTest {
+        val mirror = MotionMirror(this, StandardTestDispatcher(testScheduler)) { testScheduler.currentTime }
+        val link = FakeBleLink("id", "sid", {}, {}, {})
+        val first = Message.Motion(0, 1, 1.0, 0.0)
+        mirror.offer(link, first)
+        runCurrent()
+        mirror.offer(link, first.copy(seq = 2))
+        val latest = first.copy(seq = 3)
+        mirror.offer(link, latest)
+        assertEquals(listOf(first), link.samples)
+        advanceTimeBy(12); runCurrent()
+        assertEquals(listOf(first, latest), link.samples)
+        advanceTimeBy(4000)
+        assertEquals(listOf(true, false), link.activeChanges)
+        mirror.offer(link, latest.copy(seq = 4))
+        mirror.stop()
+        advanceTimeBy(20)
+        assertEquals(listOf(first, latest), link.samples)
     }
 }
